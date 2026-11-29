@@ -6,7 +6,9 @@ export default async function CheckoutSuccessPage() {
 
   return (
     <main className="container mx-auto px-4 py-16 text-center">
-      <div className="max-w-md mx-auto">
+      {/* Load-bearing — see the note in auth/signin/page.tsx. This is the
+          first thing a customer sees after paying. */}
+      <div className="glass-panel p-8 max-w-md mx-auto">
         <div className="text-green-500 text-6xl mb-4">&#10003;</div>
         <h1 className="text-3xl font-bold mb-4">Payment Successful!</h1>
         <p className="text-gray-600 mb-8">

@@ -20,7 +20,9 @@ export default async function ProductsPage() {
       <h1 className="text-3xl font-bold mb-8 text-white drop-shadow-lg">Our Products</h1>
 
       {products.length === 0 ? (
-        <p className="text-gray-500">No products available yet.</p>
+        // White, like the h1 above it: this page puts its own chrome on the
+        // background video rather than in a panel, and gray-500 vanished.
+        <p className="text-white/80 drop-shadow">No products available yet.</p>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
           {products.map((product) => (

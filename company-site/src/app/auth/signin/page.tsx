@@ -103,7 +103,16 @@ export default function SignInPage() {
 
   return (
     <main className="min-h-screen flex items-center justify-center px-4">
-      <div className="max-w-md w-full">
+      {/*
+        The panel is load-bearing, not decoration. Without it this content
+        renders straight onto the background video: every element here is
+        transparent and inherits --foreground (#171717), which measures 1.01:1
+        against the video's dark field — the same colour, not merely poor
+        contrast — and 12.3:1 over a bright pass of the helix, so the copy
+        faded in and out as the loop played. Anything added to these pages
+        needs to stay inside it.
+      */}
+      <div className="glass-panel p-8 max-w-md w-full">
         {step === "email" && (
           <>
             <h1 className="text-3xl font-bold text-center mb-2">
@@ -126,7 +135,7 @@ export default function SignInPage() {
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   placeholder="you@company.com"
-                  className="w-full px-4 py-2 border rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                  className="w-full px-4 py-2 border border-gray-300 bg-white rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
                   disabled={isLoading}
                 />
               </div>
@@ -171,7 +180,7 @@ export default function SignInPage() {
                   type="email"
                   value={email}
                   disabled
-                  className="w-full px-4 py-2 border rounded-lg bg-gray-50 text-gray-600"
+                  className="w-full px-4 py-2 border border-gray-300 rounded-lg bg-gray-50 text-gray-600"
                 />
               </div>
 
@@ -187,7 +196,7 @@ export default function SignInPage() {
                   value={confirmEmail}
                   onChange={(e) => setConfirmEmail(e.target.value)}
                   placeholder="Re-enter your email"
-                  className="w-full px-4 py-2 border rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                  className="w-full px-4 py-2 border border-gray-300 bg-white rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
                   disabled={isLoading}
                 />
               </div>

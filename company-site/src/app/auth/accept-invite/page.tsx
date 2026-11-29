@@ -13,7 +13,7 @@ export default async function AcceptInvitePage({ searchParams }: PageProps) {
   if (!token) {
     return (
       <main className="min-h-screen flex items-center justify-center px-4">
-        <div className="max-w-md w-full text-center">
+        <div className="glass-panel p-8 max-w-md w-full text-center">
           <div className="text-6xl mb-4">❌</div>
           <h1 className="text-3xl font-bold mb-2">Invalid Link</h1>
           <p className="text-gray-600 mb-6">
@@ -48,7 +48,7 @@ export default async function AcceptInvitePage({ searchParams }: PageProps) {
   if (!authorizedEmail) {
     return (
       <main className="min-h-screen flex items-center justify-center px-4">
-        <div className="max-w-md w-full text-center">
+        <div className="glass-panel p-8 max-w-md w-full text-center">
           <div className="text-6xl mb-4">❌</div>
           <h1 className="text-3xl font-bold mb-2">Invalid or Expired Invitation</h1>
           <p className="text-gray-600 mb-6">
@@ -70,7 +70,7 @@ export default async function AcceptInvitePage({ searchParams }: PageProps) {
   if (authorizedEmail.inviteTokenExpires && new Date() > authorizedEmail.inviteTokenExpires) {
     return (
       <main className="min-h-screen flex items-center justify-center px-4">
-        <div className="max-w-md w-full text-center">
+        <div className="glass-panel p-8 max-w-md w-full text-center">
           <div className="text-6xl mb-4">⏰</div>
           <h1 className="text-3xl font-bold mb-2">Invitation Expired</h1>
           <p className="text-gray-600 mb-6">
@@ -100,7 +100,7 @@ export default async function AcceptInvitePage({ searchParams }: PageProps) {
   if (primaryUser) {
     return (
       <main className="min-h-screen flex items-center justify-center px-4">
-        <div className="max-w-md w-full text-center">
+        <div className="glass-panel p-8 max-w-md w-full text-center">
           <div className="text-6xl mb-4">🚫</div>
           <h1 className="text-3xl font-bold mb-2">Invitation Cannot Be Accepted</h1>
           <p className="text-gray-600 mb-4">
@@ -141,7 +141,7 @@ export default async function AcceptInvitePage({ searchParams }: PageProps) {
 
   return (
     <main className="min-h-screen flex items-center justify-center px-4">
-      <div className="max-w-md w-full text-center">
+      <div className="glass-panel p-8 max-w-md w-full text-center">
         <div className="text-6xl mb-4">🎉</div>
         <h1 className="text-3xl font-bold mb-2">Invitation Accepted!</h1>
         <p className="text-gray-600 mb-4">

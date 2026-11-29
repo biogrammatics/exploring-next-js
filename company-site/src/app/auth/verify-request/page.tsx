@@ -11,7 +11,8 @@ export default async function VerifyRequestPage({ searchParams }: PageProps) {
 
   return (
     <main className="min-h-screen flex items-center justify-center px-4">
-      <div className="max-w-md w-full text-center">
+      {/* Load-bearing — see the note in auth/signin/page.tsx. */}
+      <div className="glass-panel p-8 max-w-md w-full text-center">
         <div className="text-6xl mb-4">{isNewAccount ? "🎉" : "📧"}</div>
 
         <h1 className="text-3xl font-bold mb-2">

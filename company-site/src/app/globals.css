@@ -12,12 +12,26 @@
   --font-mono: var(--font-geist-mono);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
-}
+/*
+ * There is deliberately no `prefers-color-scheme: dark` override here.
+ *
+ * create-next-app ships one that flips --foreground to #ededed, and it was
+ * still in place long after this site committed to a single light treatment:
+ * there is not one `dark:` variant in the entire codebase, --background is
+ * consumed by nothing, and --foreground feeds exactly one rule (`body`).
+ * Every panel — .glass-panel, .glass-card, admin's bg-white — is light in
+ * both schemes, so the override only ever turned inherited body text
+ * near-white on a white panel.
+ *
+ * It was invisible for as long as every page's text carried an explicit
+ * Tailwind colour. The pages that did not — the four under auth/, which have
+ * bare `text-3xl font-bold` headings and unstyled inputs — rendered #ededed
+ * on white for every visitor whose OS was in dark mode. That is the sign-in
+ * form in front of checkout.
+ *
+ * If this site ever gets a real dark theme, it needs designed dark panels,
+ * not a token flip underneath light ones.
+ */
 
 html {
   min-height: 100vh;
