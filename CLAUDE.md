@@ -90,6 +90,17 @@ do not re-implement.
   only accepted validators for job submission. Known gap (AUDIT H49): the
   optimizers do not expand IUPAC codes, so `GCN` currently matches nothing;
   do not advertise IUPAC support until the shared motif parser exists.
+- **Cookie consent — `src/lib/consent.ts`.** The only place that may name a
+  cookie, a tracker or a storage key for public consumption. The cookie policy
+  page, the consent banner and the script gate all render from it, so adding a
+  tracker anywhere else makes the published policy false — which is exactly
+  what M57 was. Any third-party script enters the site through
+  `components/consent/analytics.tsx` and renders nothing without an explicit
+  yes; a category whose `configured()` is false is never offered and no banner
+  appears. Bump `CONSENT_VERSION` when a category is added, as with
+  `SESSION_AUTH_VERSION`. Set `NEXT_PUBLIC_CONSENT_PREVIEW=1` in a local
+  `.env.local` to exercise the banner without a real analytics property; never
+  in production.
 - **Order status writes** go through a conditional update on the expected
   current status (`updateMany({ where: { id, status: current } })`) and only
   targets listed in `ADMIN_ORDER_TRANSITIONS`; payment-derived states are
