@@ -20,6 +20,25 @@ import { useRouter } from "next/navigation";
  * - Escape.
  * - Clicking the background, which is what was actually asked for.
  *
+ * The Back control is pinned, which it was not at first. These are long
+ * documents — /privacy renders 3120px into a 1177px viewport — so a control
+ * that sat at the top scrolled away the moment anyone began reading: measured
+ * 1400px above the viewport after a single page of scrolling. That left a
+ * reader who wanted out with only the two invisible exits, which is how this
+ * was reported ("no back button, and clicking the background does nothing").
+ * The background click worked throughout; nobody could be expected to guess it.
+ *
+ * Pinning it means it now scrolls over the white document panel as well as the
+ * video, so it cannot keep the white-on-translucent-white treatment it had when
+ * it only ever sat on dark footage — that measures about 2.8:1 over the panel.
+ * A near-opaque dark pill composites to roughly rgb(39,46,63) over white and
+ * stays darker still over the video, holding white text above 12:1 either way.
+ *
+ * The pinned wrapper spans the full column but is only as tall as the button,
+ * so it is pointer-events-none with the button re-enabling itself; otherwise an
+ * invisible 42px strip would track down the page swallowing clicks and
+ * interrupting text selection on the document underneath.
+ *
  * Two things the background click has to get right. It fires only when the click
  * lands on the backdrop itself and not on anything inside the panel, and it does
  * nothing while text is selected — otherwise finishing a drag-select of a clause
@@ -80,11 +99,13 @@ export function DismissToReturn({ children }: { children: React.ReactNode }) {
     // own: every action it offers is also on the button below and on Escape,
     // so nothing here is reachable only by mouse.
     <div className="min-h-screen px-4 py-8" onClick={onBackdropClick}>
-      <div className="max-w-4xl mx-auto mb-4">
+      {/* top-[89px] clears the 73px sticky header plus a 16px gap; z-40 keeps
+          this under that header (z-50) rather than sliding over it. */}
+      <div className="sticky top-[89px] z-40 max-w-4xl mx-auto mb-4 pointer-events-none">
         <button
           type="button"
           onClick={dismiss}
-          className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-white/20 backdrop-blur border border-white/30 text-white hover:bg-white/30 transition-all"
+          className="pointer-events-auto inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-slate-900/90 backdrop-blur border border-white/20 text-white shadow-lg hover:bg-slate-900 transition-all"
         >
           <span aria-hidden="true">&larr;</span> Back
         </button>
