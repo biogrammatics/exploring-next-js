@@ -41,6 +41,15 @@ model User {
   // Twist Bioscience integration
   twistUsername String?
 
+  // Invoicing / credit terms. `invoicingEnabled` is a credit decision an admin
+  // makes once per customer; it is never self-service. billingContactEmail
+  // routes the invoice to accounts payable rather than to the scientist.
+  invoicingEnabled      Boolean   @default(false)
+  paymentTermsDays      Int?
+  invoicingApprovedAt   DateTime?
+  invoicingApprovedById String?
+  billingContactEmail   String?
+
   // NextAuth relations
   accounts Account[]
   sessions Session[]
@@ -652,6 +661,12 @@ enum OrderStatus {
   PAYMENT_FAILED
   REFUNDED
   DISPUTED
+  // Appended, not inserted: new values are applied to the live database by the
+  // Render pre-deploy `prisma db push` as ALTER TYPE ... ADD VALUE, and
+  // appending keeps that additive. Lifecycle order for display is defined by
+  // ORDER_STATUSES in src/lib/order-status.ts, not by position here.
+  INVOICE_REQUESTED
+  INVOICED
 }
 
 model Order {
@@ -661,6 +676,15 @@ model Order {
   customerEmail         String
   stripeSessionId       String?     @unique
   stripePaymentIntentId String?     @unique
+  stripeInvoiceId       String?     @unique
+  stripeCustomerId      String?
+
+  // Invoicing (set when the order is billed on terms rather than by card).
+  // poNumber is the customer's purchase order, printed on the Stripe invoice.
+  poNumber         String?
+  paymentTermsDays Int?
+  invoiceSentAt    DateTime?
+  invoiceDueAt     DateTime?
 
   // Totals (in cents)
   subtotal     Int

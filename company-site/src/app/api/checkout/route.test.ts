@@ -8,6 +8,7 @@ vi.mock("@/lib/db", () => ({
     pichiaStrain: { findUnique: vi.fn() },
     product: { findUnique: vi.fn() },
     order: { create: vi.fn(), update: vi.fn() },
+    user: { findUnique: vi.fn() },
   },
 }));
 vi.mock("@/lib/stripe", () => ({
@@ -15,12 +16,17 @@ vi.mock("@/lib/stripe", () => ({
 }));
 vi.mock("@/lib/auth", () => ({ auth: vi.fn() }));
 vi.mock("@/lib/shipstation", () => ({ getQuotedRates: vi.fn() }));
+vi.mock("@/lib/invoicing", () => ({ issueInvoiceForOrder: vi.fn() }));
+vi.mock("@/lib/invoice-notification", () => ({ notifyInvoiceRequested: vi.fn() }));
 
 import { POST } from "./route";
 import { prisma } from "@/lib/db";
 import { stripe } from "@/lib/stripe";
 import { auth } from "@/lib/auth";
 import { getQuotedRates } from "@/lib/shipstation";
+import { issueInvoiceForOrder } from "@/lib/invoicing";
+import { notifyInvoiceRequested } from "@/lib/invoice-notification";
+import { userSession, teamLoginSession } from "@/test/session-fixtures";
 import { SHIPPING_PENDING_QUOTE } from "@/lib/order-status";
 
 type Body = Record<string, unknown>;
@@ -83,7 +89,20 @@ function lastStripeArgs(): StripeArgs {
 beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(auth).mockResolvedValue(null as never);
-  vi.mocked(prisma.order.create).mockResolvedValue({ id: "order_1" } as never);
+  vi.mocked(prisma.order.create).mockResolvedValue({
+    id: "order_1",
+    orderNumber: "ORD-0001",
+  } as never);
+  vi.mocked(prisma.user.findUnique).mockResolvedValue({
+    invoicingEnabled: false,
+    paymentTermsDays: null,
+  } as never);
+  vi.mocked(issueInvoiceForOrder).mockResolvedValue({
+    invoiceId: "in_test_1",
+    hostedInvoiceUrl: "https://stripe.test/invoice",
+    dueAt: new Date("2027-01-01"),
+  } as never);
+  vi.mocked(notifyInvoiceRequested).mockResolvedValue({ notified: true } as never);
   vi.mocked(prisma.order.update).mockResolvedValue({} as never);
   vi.mocked(stripe.checkout.sessions.create).mockResolvedValue({
     id: "cs_test_123",
@@ -368,4 +387,152 @@ describe("checkout: quantity validation (finding #9)", () => {
       expect(prisma.order.create).not.toHaveBeenCalled();
     }
   );
+});
+
+// ── Pay by invoice ──────────────────────────────────────────────────────────
+
+describe("checkout: pay by invoice", () => {
+  const vectorItem = { productId: "v1", productType: "vector", quantity: 1 };
+
+  function invoiceBody(over: Body = {}) {
+    return {
+      items: [vectorItem],
+      shipping,
+      shippingRate: groundRate,
+      paymentMethod: "invoice",
+      ...over,
+    };
+  }
+
+  it("refuses a guest: terms are only ever extended to an account", async () => {
+    vi.mocked(auth).mockResolvedValue(null as never);
+    const res = await POST(makeRequest(invoiceBody()));
+    expect(res.status).toBe(401);
+    expect(prisma.order.create).not.toHaveBeenCalled();
+  });
+
+  it("rejects an unrecognised payment method rather than silently charging", async () => {
+    const res = await POST(makeRequest(invoiceBody({ paymentMethod: "bitcoin" })));
+    expect(res.status).toBe(400);
+    expect(prisma.order.create).not.toHaveBeenCalled();
+  });
+
+  it("bills an approved account immediately and never opens a Checkout Session", async () => {
+    vi.mocked(auth).mockResolvedValue(userSession as never);
+    vi.mocked(prisma.user.findUnique).mockResolvedValue({
+      invoicingEnabled: true,
+      paymentTermsDays: 45,
+    } as never);
+
+    const res = await POST(makeRequest(invoiceBody()));
+    const body = await res.json();
+
+    expect(res.status).toBe(200);
+    expect(body.status).toBe("INVOICED");
+    expect(issueInvoiceForOrder).toHaveBeenCalledWith("order_1", {
+      termsDays: 45,
+    });
+    expect(stripe.checkout.sessions.create).not.toHaveBeenCalled();
+  });
+
+  it("creates the order at INVOICE_REQUESTED, never straight to INVOICED", async () => {
+    // INVOICED must only ever be reached after Stripe has really sent an
+    // invoice, so a failure anywhere leaves a recoverable order.
+    vi.mocked(auth).mockResolvedValue(userSession as never);
+    vi.mocked(prisma.user.findUnique).mockResolvedValue({
+      invoicingEnabled: true,
+      paymentTermsDays: null,
+    } as never);
+
+    await POST(makeRequest(invoiceBody()));
+    expect(lastOrderData()).toMatchObject({ status: "INVOICE_REQUESTED" });
+  });
+
+  it("parks an unapproved account for review and raises no invoice", async () => {
+    vi.mocked(auth).mockResolvedValue(userSession as never);
+    vi.mocked(prisma.user.findUnique).mockResolvedValue({
+      invoicingEnabled: false,
+      paymentTermsDays: null,
+    } as never);
+
+    const res = await POST(makeRequest(invoiceBody()));
+    const body = await res.json();
+
+    expect(body.status).toBe("INVOICE_REQUESTED");
+    expect(issueInvoiceForOrder).not.toHaveBeenCalled();
+    expect(notifyInvoiceRequested).toHaveBeenCalledWith(
+      expect.objectContaining({ orderNumber: "ORD-0001" })
+    );
+  });
+
+  it("keeps the order when Stripe refuses the invoice, and flags it", async () => {
+    vi.mocked(auth).mockResolvedValue(userSession as never);
+    vi.mocked(prisma.user.findUnique).mockResolvedValue({
+      invoicingEnabled: true,
+      paymentTermsDays: null,
+    } as never);
+    vi.mocked(issueInvoiceForOrder).mockRejectedValue(new Error("stripe down"));
+
+    const res = await POST(makeRequest(invoiceBody()));
+    const body = await res.json();
+
+    // The customer is told their order was received — payment was never
+    // attempted, so "payment failed" would be a lie.
+    expect(res.status).toBe(200);
+    expect(body.status).toBe("INVOICE_REQUESTED");
+    expect(notifyInvoiceRequested).toHaveBeenCalledWith(
+      expect.objectContaining({ failed: true })
+    );
+  });
+
+  it("lets a colleague on a team login buy against the owner's terms", async () => {
+    // session.user.id is the OWNER's id, so the credit decision resolves to
+    // the account rather than to the colleague.
+    vi.mocked(auth).mockResolvedValue(teamLoginSession as never);
+    vi.mocked(prisma.user.findUnique).mockResolvedValue({
+      invoicingEnabled: true,
+      paymentTermsDays: 30,
+    } as never);
+
+    const res = await POST(makeRequest(invoiceBody()));
+    expect(res.status).toBe(200);
+    expect(issueInvoiceForOrder).toHaveBeenCalled();
+  });
+
+  it("still prices shipping server-side on the invoice path", async () => {
+    vi.mocked(auth).mockResolvedValue(userSession as never);
+    vi.mocked(prisma.user.findUnique).mockResolvedValue({
+      invoicingEnabled: true,
+      paymentTermsDays: null,
+    } as never);
+
+    await POST(makeRequest(invoiceBody()));
+    expect(lastOrderData().shippingCost).toBeGreaterThan(0);
+  });
+});
+
+describe("checkout: the card path is unchanged", () => {
+  const cardBody = {
+    items: [{ productId: "v1", productType: "vector", quantity: 1 }],
+    shipping,
+    shippingRate: groundRate,
+  };
+
+  it("defaults to card when no payment method is sent", async () => {
+    const res = await POST(makeRequest(cardBody));
+    expect(res.status).toBe(200);
+    expect(stripe.checkout.sessions.create).toHaveBeenCalled();
+    expect(issueInvoiceForOrder).not.toHaveBeenCalled();
+  });
+
+  it("creates a card order at PENDING", async () => {
+    await POST(makeRequest(cardBody));
+    expect(lastOrderData()).toMatchObject({ status: "PENDING" });
+  });
+
+  it("accepts an explicit card choice identically", async () => {
+    await POST(makeRequest({ ...cardBody, paymentMethod: "card" }));
+    expect(stripe.checkout.sessions.create).toHaveBeenCalled();
+    expect(prisma.user.findUnique).not.toHaveBeenCalled();
+  });
 });

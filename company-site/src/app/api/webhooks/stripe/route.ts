@@ -153,6 +153,68 @@ async function handleDisputeCreated(tx: Tx, dispute: Stripe.Dispute) {
   });
 }
 
+
+/**
+ * An invoice was paid in full.
+ *
+ * PAYMENT_FAILED is an accepted source as well as INVOICED: a failed charge
+ * attempt on an invoice is not terminal, and a customer who pays after a
+ * bounced attempt must still reach PAID. `orderedAt` is not stamped here — an
+ * invoiced order was already committed when the invoice was sent.
+ */
+async function handleInvoicePaid(tx: Tx, invoice: Stripe.Invoice) {
+  if (!invoice.id) return;
+  await tx.order.updateMany({
+    where: {
+      stripeInvoiceId: invoice.id,
+      status: { in: ["INVOICED", "PAYMENT_FAILED"] },
+    },
+    data: { status: "PAID" },
+  });
+}
+
+/** A payment attempt against an invoice failed. Recoverable, not terminal. */
+async function handleInvoicePaymentFailed(tx: Tx, invoice: Stripe.Invoice) {
+  if (!invoice.id) return;
+  await tx.order.updateMany({
+    where: { stripeInvoiceId: invoice.id, status: "INVOICED" },
+    data: { status: "PAYMENT_FAILED" },
+  });
+}
+
+/**
+ * An invoice was finalized. We already record the due date when we raise one
+ * ourselves, so this only backfills — the `invoiceDueAt: null` guard means an
+ * invoice created by hand in the Stripe dashboard still gets its terms
+ * recorded, and a replay cannot overwrite a date we already hold.
+ */
+async function handleInvoiceFinalized(tx: Tx, invoice: Stripe.Invoice) {
+  if (!invoice.id || !invoice.due_date) return;
+  await tx.order.updateMany({
+    where: { stripeInvoiceId: invoice.id, invoiceDueAt: null },
+    data: { invoiceDueAt: new Date(invoice.due_date * 1000) },
+  });
+}
+
+/**
+ * An invoice was voided or written off. The money will not arrive, so the
+ * order is cancelled — which also removes it from PURCHASED_ORDER_STATUSES and
+ * so withdraws the file entitlements it had been granted on credit.
+ *
+ * A PAID order is deliberately not matched: a void after payment is a refund
+ * and belongs to the refund path, not here.
+ */
+async function handleInvoiceClosed(tx: Tx, invoice: Stripe.Invoice) {
+  if (!invoice.id) return;
+  await tx.order.updateMany({
+    where: {
+      stripeInvoiceId: invoice.id,
+      status: { in: ["INVOICED", "PAYMENT_FAILED", "INVOICE_REQUESTED"] },
+    },
+    data: { status: "CANCELLED" },
+  });
+}
+
 /** Route a verified Stripe event to the appropriate handler. */
 async function dispatchEvent(tx: Tx, event: Stripe.Event) {
   switch (event.type) {
@@ -177,6 +239,19 @@ async function dispatchEvent(tx: Tx, event: Stripe.Event) {
       break;
     case "charge.dispute.created":
       await handleDisputeCreated(tx, event.data.object as Stripe.Dispute);
+      break;
+    case "invoice.paid":
+      await handleInvoicePaid(tx, event.data.object as Stripe.Invoice);
+      break;
+    case "invoice.payment_failed":
+      await handleInvoicePaymentFailed(tx, event.data.object as Stripe.Invoice);
+      break;
+    case "invoice.finalized":
+      await handleInvoiceFinalized(tx, event.data.object as Stripe.Invoice);
+      break;
+    case "invoice.voided":
+    case "invoice.marked_uncollectible":
+      await handleInvoiceClosed(tx, event.data.object as Stripe.Invoice);
       break;
     default:
       // Unhandled event types are acknowledged (recorded + 200) so Stripe stops

@@ -1,0 +1,136 @@
+import { describe, it, expect } from "vitest";
+import {
+  buildInvoiceLines,
+  poCustomFields,
+  resolveInvoiceEmail,
+  resolveTermsDays,
+  DEFAULT_PAYMENT_TERMS_DAYS,
+  MAX_PO_NUMBER_LENGTH,
+} from "./invoicing";
+import { SHIPPING_PENDING_QUOTE } from "./order-status";
+
+const order = (over: Partial<Parameters<typeof buildInvoiceLines>[0]> = {}) => ({
+  shippingCost: 0,
+  shippingMethod: null,
+  items: [],
+  vectorOrderItems: [],
+  strainOrderItems: [],
+  ...over,
+});
+
+describe("buildInvoiceLines", () => {
+  it("bills all three item tables, not just generic products", () => {
+    const lines = buildInvoiceLines(
+      order({
+        vectorOrderItems: [
+          { id: "v", quantity: 1, price: 25000, vectorId: "v1", vector: { name: "pGAB1" } },
+        ],
+        strainOrderItems: [
+          { id: "s", quantity: 1, price: 40000, strainId: "s1", strain: { name: "BG10" } },
+        ],
+        items: [
+          { id: "p", quantity: 1, price: 1500, productId: "p1", product: { name: "Kit" } },
+        ],
+      })
+    );
+    expect(lines.map((l) => l.description)).toEqual(["pGAB1", "BG10", "Kit"]);
+    expect(lines.reduce((s, l) => s + l.amount, 0)).toBe(66500);
+  });
+
+  it("bills the extended total and names the quantity, never a unit price", () => {
+    const [line] = buildInvoiceLines(
+      order({
+        vectorOrderItems: [
+          { id: "v", quantity: 3, price: 25000, vectorId: "v1", vector: { name: "pGAB1" } },
+        ],
+      })
+    );
+    // Re-deriving a unit price from the captured total risks a rounding drift
+    // between what we charged and what the invoice says.
+    expect(line.amount).toBe(75000);
+    expect(line.description).toBe("pGAB1 (x3)");
+  });
+
+  it("adds shipping as its own line, named by the service", () => {
+    const lines = buildInvoiceLines(
+      order({ shippingCost: 4200, shippingMethod: "FedEx Priority Overnight" })
+    );
+    expect(lines).toEqual([
+      { description: "Shipping: FedEx Priority Overnight", amount: 4200 },
+    ]);
+  });
+
+  it("omits shipping entirely when none was charged", () => {
+    expect(buildInvoiceLines(order({ shippingCost: 0 }))).toEqual([]);
+  });
+
+  it("does not bill $0 shipping for an order whose shipping was never priced", () => {
+    // SHIPPING_PENDING_QUOTE means shipping is still owed. Putting a zero line
+    // on the invoice would quietly write the cost off.
+    const lines = buildInvoiceLines(
+      order({ shippingCost: 0, shippingMethod: SHIPPING_PENDING_QUOTE })
+    );
+    expect(lines).toEqual([]);
+  });
+
+  it("does not leak the sentinel onto a customer-visible invoice", () => {
+    const lines = buildInvoiceLines(
+      order({ shippingCost: 3000, shippingMethod: SHIPPING_PENDING_QUOTE })
+    );
+    expect(lines[0].description).toBe("Shipping: Shipping");
+    expect(JSON.stringify(lines)).not.toContain(SHIPPING_PENDING_QUOTE);
+  });
+});
+
+describe("resolveTermsDays", () => {
+  it("prefers the caller, then the account, then the default", () => {
+    expect(resolveTermsDays(15, 45)).toBe(15);
+    expect(resolveTermsDays(null, 45)).toBe(45);
+    expect(resolveTermsDays(null, null)).toBe(DEFAULT_PAYMENT_TERMS_DAYS);
+  });
+
+  it("falls back rather than billing on nonsense terms", () => {
+    for (const bad of [0, -30, 1.5, NaN]) {
+      expect(resolveTermsDays(bad, null)).toBe(DEFAULT_PAYMENT_TERMS_DAYS);
+    }
+  });
+});
+
+describe("resolveInvoiceEmail", () => {
+  it("sends to accounts payable when the account names one", () => {
+    expect(resolveInvoiceEmail("scientist@lab.edu", "ap@lab.edu")).toBe("ap@lab.edu");
+  });
+
+  it("falls back to the ordering address", () => {
+    expect(resolveInvoiceEmail("scientist@lab.edu", null)).toBe("scientist@lab.edu");
+    expect(resolveInvoiceEmail("scientist@lab.edu", "   ")).toBe("scientist@lab.edu");
+  });
+
+  it("normalizes, so Stripe does not accumulate case variants of one payer", () => {
+    expect(resolveInvoiceEmail("X@LAB.EDU", null)).toBe("x@lab.edu");
+    expect(resolveInvoiceEmail("a@b.com", "  AP@Lab.EDU ")).toBe("ap@lab.edu");
+  });
+});
+
+describe("poCustomFields", () => {
+  it("prints the PO when there is one", () => {
+    expect(poCustomFields("PO-12345")).toEqual([
+      { name: "Purchase order", value: "PO-12345" },
+    ]);
+  });
+
+  it("is absent when there is no PO, rather than an empty field", () => {
+    for (const empty of [null, undefined, "", "   "]) {
+      expect(poCustomFields(empty)).toBeUndefined();
+    }
+  });
+
+  it("truncates to what Stripe will accept instead of being rejected", () => {
+    const field = poCustomFields("P".repeat(300))!;
+    expect(field[0].value).toHaveLength(MAX_PO_NUMBER_LENGTH);
+  });
+
+  it("trims, so a pasted PO does not carry whitespace onto the invoice", () => {
+    expect(poCustomFields("  PO-9  ")![0].value).toBe("PO-9");
+  });
+});

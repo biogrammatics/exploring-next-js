@@ -6,6 +6,8 @@ import { getQuotedRates, type ShippingRate } from "@/lib/shipstation";
 import { SHIPPING_PENDING_QUOTE } from "@/lib/order-status";
 import { isStrainPurchasable, isVectorPurchasable } from "@/lib/visibility";
 import { isValidEmail, normalizeEmail } from "@/lib/identity";
+import { issueInvoiceForOrder } from "@/lib/invoicing";
+import { notifyInvoiceRequested } from "@/lib/invoice-notification";
 
 const MAX_QUANTITY_PER_ITEM = 1000;
 
@@ -39,13 +41,35 @@ interface ShippingRateInfo {
 export async function POST(request: NextRequest) {
   try {
     const session = await auth();
-    const { items, shipping, shippingRate, createAccount } =
+    const { items, shipping, shippingRate, createAccount, paymentMethod } =
       (await request.json()) as {
         items: CheckoutItem[];
         shipping?: ShippingAddress;
         shippingRate?: ShippingRateInfo | null;
         createAccount?: boolean;
+        paymentMethod?: "card" | "invoice";
       };
+
+    // "card" is the default, so an older client that sends no paymentMethod
+    // keeps working unchanged.
+    const payByInvoice = paymentMethod === "invoice";
+    if (paymentMethod !== undefined && !["card", "invoice"].includes(paymentMethod)) {
+      return NextResponse.json(
+        { error: "Unsupported payment method" },
+        { status: 400 }
+      );
+    }
+
+    // Billing on terms means shipping goods before being paid, so it is only
+    // ever offered to an account we can hold responsible. A team login is
+    // allowed: session.user.id is the OWNER's id, so the credit decision and
+    // the billing contact both resolve to the account, not the colleague.
+    if (payByInvoice && !session?.user?.id) {
+      return NextResponse.json(
+        { error: "Please sign in to request an invoice." },
+        { status: 401 }
+      );
+    }
 
     if (!items || !Array.isArray(items) || items.length === 0) {
       return NextResponse.json(
@@ -318,6 +342,10 @@ export async function POST(request: NextRequest) {
       data: {
         customerEmail,
         userId: session?.user?.id || null,
+        // Card orders wait at PENDING for Stripe. Invoice orders start at
+        // INVOICE_REQUESTED and only reach INVOICED once a real invoice has
+        // been finalized and sent, so a failure here is always recoverable.
+        status: payByInvoice ? "INVOICE_REQUESTED" : "PENDING",
         subtotal,
         shippingCost: shippingCostCents,
         total: totalAmount,
@@ -354,6 +382,67 @@ export async function POST(request: NextRequest) {
         },
       },
     });
+
+    // ── Pay by invoice ─────────────────────────────────────────────────
+    // No Checkout Session: the money is collected by a Stripe invoice on
+    // terms. An approved account is billed immediately; anyone else leaves a
+    // request for an admin to approve, which is also what grants them the
+    // flag for next time.
+    if (payByInvoice) {
+      const account = await prisma.user.findUnique({
+        where: { id: session!.user!.id },
+        select: { invoicingEnabled: true, paymentTermsDays: true },
+      });
+
+      if (!account?.invoicingEnabled) {
+        await notifyInvoiceRequested({
+          orderNumber: order.orderNumber,
+          orderId: order.id,
+          customerEmail,
+          total: totalAmount,
+        });
+        return NextResponse.json({
+          paymentMethod: "invoice",
+          status: "INVOICE_REQUESTED",
+          orderNumber: order.orderNumber,
+          url: `/checkout/success?order=${encodeURIComponent(order.orderNumber)}&invoice=requested`,
+        });
+      }
+
+      try {
+        const result = await issueInvoiceForOrder(order.id, {
+          termsDays: account.paymentTermsDays,
+        });
+        return NextResponse.json({
+          paymentMethod: "invoice",
+          status: "INVOICED",
+          orderNumber: order.orderNumber,
+          hostedInvoiceUrl: result.hostedInvoiceUrl,
+          url: `/checkout/success?order=${encodeURIComponent(order.orderNumber)}&invoice=sent`,
+        });
+      } catch (error) {
+        // The order stays at INVOICE_REQUESTED, so nothing is lost and an
+        // admin can retry. Tell the customer their order was received rather
+        // than that payment failed — it has not been attempted.
+        console.error(
+          `[order ${order.orderNumber}] invoice could not be raised:`,
+          error
+        );
+        await notifyInvoiceRequested({
+          orderNumber: order.orderNumber,
+          orderId: order.id,
+          customerEmail,
+          total: totalAmount,
+          failed: true,
+        });
+        return NextResponse.json({
+          paymentMethod: "invoice",
+          status: "INVOICE_REQUESTED",
+          orderNumber: order.orderNumber,
+          url: `/checkout/success?order=${encodeURIComponent(order.orderNumber)}&invoice=requested`,
+        });
+      }
+    }
 
     // Create Stripe checkout session
     const stripeSession = await stripe.checkout.sessions.create({

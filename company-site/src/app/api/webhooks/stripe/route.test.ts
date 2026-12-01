@@ -309,3 +309,104 @@ describe("stripe webhook: lifecycle transitions", () => {
     expect(arg.data).toMatchObject({ status: "DISPUTED" });
   });
 });
+
+describe("stripe webhook: invoice events", () => {
+  const invoiceEvent = (type: string, invoice: Record<string, unknown>) => ({
+    id: `evt_${type}_${Math.random().toString(36).slice(2)}`,
+    type,
+    data: { object: { id: "in_123", ...invoice } },
+  });
+
+  it("settles an invoiced order on invoice.paid", async () => {
+    stubEvent(invoiceEvent("invoice.paid", {}));
+    const res = await POST(makeRequest());
+    expect(res.status).toBe(200);
+
+    const { where, data } = lastUpdateManyArg();
+    expect(where.stripeInvoiceId).toBe("in_123");
+    expect(data).toEqual({ status: "PAID" });
+  });
+
+  it("lets a customer who pays after a bounced attempt still reach PAID", async () => {
+    // A failed charge against an invoice is recoverable, not terminal.
+    stubEvent(invoiceEvent("invoice.paid", {}));
+    await POST(makeRequest());
+    expect(lastUpdateManyArg().where.status).toEqual({
+      in: ["INVOICED", "PAYMENT_FAILED"],
+    });
+  });
+
+  it("does not re-stamp orderedAt — an invoiced order was committed when sent", async () => {
+    stubEvent(invoiceEvent("invoice.paid", {}));
+    await POST(makeRequest());
+    expect(lastUpdateManyArg().data).not.toHaveProperty("orderedAt");
+  });
+
+  it("marks a failed invoice payment without cancelling the order", async () => {
+    stubEvent(invoiceEvent("invoice.payment_failed", {}));
+    await POST(makeRequest());
+
+    const { where, data } = lastUpdateManyArg();
+    expect(where).toEqual({ stripeInvoiceId: "in_123", status: "INVOICED" });
+    expect(data).toEqual({ status: "PAYMENT_FAILED" });
+  });
+
+  it("backfills the due date on invoice.finalized, only when absent", async () => {
+    stubEvent(
+      invoiceEvent("invoice.finalized", { due_date: 1800000000 })
+    );
+    await POST(makeRequest());
+
+    const { where, data } = lastUpdateManyArg();
+    // The null guard is what stops a replay overwriting a date we already hold.
+    expect(where).toEqual({ stripeInvoiceId: "in_123", invoiceDueAt: null });
+    expect(data.invoiceDueAt).toEqual(new Date(1800000000 * 1000));
+  });
+
+  it("ignores a finalize with no due date rather than writing null", async () => {
+    stubEvent(invoiceEvent("invoice.finalized", { due_date: null }));
+    await POST(makeRequest());
+    expect(tx.order.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("cancels the order when an invoice is voided", async () => {
+    stubEvent(invoiceEvent("invoice.voided", {}));
+    await POST(makeRequest());
+    expect(lastUpdateManyArg().data).toEqual({ status: "CANCELLED" });
+  });
+
+  it("cancels the order when an invoice is written off", async () => {
+    stubEvent(invoiceEvent("invoice.marked_uncollectible", {}));
+    await POST(makeRequest());
+    expect(lastUpdateManyArg().data).toEqual({ status: "CANCELLED" });
+  });
+
+  it("never cancels a PAID order on a void — that is a refund, not a write-off", async () => {
+    stubEvent(invoiceEvent("invoice.voided", {}));
+    await POST(makeRequest());
+    const statuses = lastUpdateManyArg().where.status as { in: string[] };
+    expect(statuses.in).not.toContain("PAID");
+    expect(statuses.in).toEqual(
+      expect.arrayContaining(["INVOICED", "PAYMENT_FAILED", "INVOICE_REQUESTED"])
+    );
+  });
+
+  it("ignores an invoice event carrying no invoice id", async () => {
+    stubEvent({
+      id: "evt_no_id",
+      type: "invoice.paid",
+      data: { object: {} },
+    });
+    const res = await POST(makeRequest());
+    expect(res.status).toBe(200);
+    expect(tx.order.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("records invoice events in the ledger, so replays are rejected", async () => {
+    stubEvent(invoiceEvent("invoice.paid", {}));
+    await POST(makeRequest());
+    expect(tx.processedWebhookEvent.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ type: "invoice.paid" }),
+    });
+  });
+});

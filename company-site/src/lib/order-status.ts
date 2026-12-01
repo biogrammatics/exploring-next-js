@@ -6,6 +6,8 @@ import type { OrderStatus } from "@/generated/prisma/client";
  */
 export const ORDER_STATUSES: readonly OrderStatus[] = [
   "PENDING",
+  "INVOICE_REQUESTED",
+  "INVOICED",
   "PAID",
   "PROCESSING",
   "SHIPPED",
@@ -23,8 +25,20 @@ export function isOrderStatus(value: unknown): value is OrderStatus {
   );
 }
 
-/** Statuses that count as "the customer has bought this" for entitlement. */
+/**
+ * Statuses that count as "the customer has bought this" for entitlement.
+ *
+ * INVOICED is in this list deliberately. An invoiced order is unpaid, but the
+ * credit decision was already made when the account was approved for terms, so
+ * the goods ship and the files unlock on send rather than on payment. Eight
+ * query sites consume this array (catalog detail pages, the account dashboard,
+ * the admin dashboard), so adding a value here is the whole entitlement change.
+ *
+ * INVOICE_REQUESTED is NOT in this list: that order is still awaiting an
+ * admin's approval and nothing has been promised to the customer yet.
+ */
 export const PURCHASED_ORDER_STATUSES: readonly OrderStatus[] = [
+  "INVOICED",
   "PAID",
   "PROCESSING",
   "SHIPPED",
@@ -39,11 +53,22 @@ export const PURCHASED_ORDER_STATUSES: readonly OrderStatus[] = [
  * as paid, declare a refund that Stripe has not issued, or reopen a refunded
  * one. Writers must apply a transition with a conditional update on the
  * expected current status (see the admin order PATCH handler).
+ *
+ * INVOICED is not payment-derived — we set it ourselves when the invoice is
+ * finalized and sent — so it may be a source here. But INVOICED -> PAID is
+ * still webhook-only (`invoice.paid`): an admin must never be able to mark an
+ * invoice settled that Stripe has not collected.
+ *
+ * INVOICE_REQUESTED leads only to CANCELLED. Approving it is a separate
+ * endpoint, because approval also sends a real invoice to a real customer and
+ * must not be reachable from a generic status dropdown.
  */
 export const ADMIN_ORDER_TRANSITIONS: Readonly<
   Record<OrderStatus, readonly OrderStatus[]>
 > = {
   PENDING: ["CANCELLED"],
+  INVOICE_REQUESTED: ["CANCELLED"],
+  INVOICED: ["PROCESSING", "SHIPPED", "CANCELLED"],
   PAID: ["PROCESSING", "SHIPPED", "CANCELLED"],
   PROCESSING: ["SHIPPED", "CANCELLED"],
   SHIPPED: ["DELIVERED"],
@@ -60,6 +85,8 @@ export function canAdminTransition(from: OrderStatus, to: OrderStatus): boolean 
 
 export const ORDER_STATUS_LABELS: Readonly<Record<OrderStatus, string>> = {
   PENDING: "Pending",
+  INVOICE_REQUESTED: "Invoice requested",
+  INVOICED: "Invoiced \u2014 awaiting payment",
   PAID: "Paid",
   PROCESSING: "Processing",
   SHIPPED: "Shipped",
@@ -72,6 +99,8 @@ export const ORDER_STATUS_LABELS: Readonly<Record<OrderStatus, string>> = {
 
 export const ORDER_STATUS_COLORS: Readonly<Record<OrderStatus, string>> = {
   PENDING: "bg-yellow-100 text-yellow-800",
+  INVOICE_REQUESTED: "bg-amber-100 text-amber-800",
+  INVOICED: "bg-sky-100 text-sky-800",
   PAID: "bg-green-100 text-green-800",
   PROCESSING: "bg-indigo-100 text-indigo-800",
   SHIPPED: "bg-blue-100 text-blue-800",
