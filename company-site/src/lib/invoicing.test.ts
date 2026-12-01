@@ -8,6 +8,8 @@ import {
   DEFAULT_PAYMENT_TERMS_DAYS,
   MAX_PO_NUMBER_LENGTH,
   SHIPPING_TAX_CODE,
+  isCaliforniaSale,
+  CA_SALES_TAX_PERCENT,
 } from "./invoicing";
 import { SHIPPING_PENDING_QUOTE } from "./order-status";
 
@@ -223,5 +225,32 @@ describe("orderAddress", () => {
     expect(result?.state).toBeUndefined();
     expect(result?.city).toBeUndefined();
     expect(result?.country).toBe("US");
+  });
+});
+
+describe("isCaliforniaSale", () => {
+  it("is true for a California destination", () => {
+    expect(isCaliforniaSale({ country: "US", state: "CA" })).toBe(true);
+  });
+
+  it("is false elsewhere in the US — no nexus, not a zero rate", () => {
+    expect(isCaliforniaSale({ country: "US", state: "MA" })).toBe(false);
+  });
+
+  it("is false for a California-like state abroad", () => {
+    expect(isCaliforniaSale({ country: "CA", state: "CA" })).toBe(false);
+  });
+
+  it("is false when there is no address to judge", () => {
+    expect(isCaliforniaSale(null)).toBe(false);
+    expect(isCaliforniaSale({ country: "US" })).toBe(false);
+  });
+});
+
+describe("CA_SALES_TAX_PERCENT", () => {
+  it("is the seller's location rate, not a destination rate", () => {
+    // Stripe Tax would source to the buyer's district and charge more. This
+    // constant exists so the collected rate is a deliberate, auditable choice.
+    expect(CA_SALES_TAX_PERCENT).toBe(7.75);
   });
 });
