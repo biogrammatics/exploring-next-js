@@ -144,8 +144,12 @@ do not re-implement.
 
 - `params` and `searchParams` are Promises in pages and route handlers:
   `const { id } = await params;`. Sync access silently yields `undefined`.
-- Middleware is `src/proxy.ts` (none exists yet). The `authorized` callback in
-  `auth.config.ts` is therefore dead code; do not rely on it.
+- Middleware is `src/proxy.ts`, and it now exists — but only to log traffic. It
+  is a plain function that never wraps NextAuth's handler, so the `authorized`
+  callback in `auth.config.ts` is still dead code; do not rely on it. Writing
+  `export { auth as proxy }` there would wake that callback and leave it making
+  authorization decisions alongside `lib/auth-guards.ts`, two mechanisms
+  disagreeing about the same thing. Authorization stays next to data access.
 - Server Actions execute before layouts render. Authorize inside the action.
 
 ## Testing
