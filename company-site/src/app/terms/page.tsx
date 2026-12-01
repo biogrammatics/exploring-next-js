@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { DismissToReturn } from "@/app/components/dismiss-to-return";
+import { LEGAL_DOCUMENT_DATE } from "@/lib/site";
 
 export const metadata = {
   // Bare title: the root layout's template appends "| BioGrammatics".
@@ -12,7 +13,7 @@ export default function TermsPage() {
     <DismissToReturn>
       <div className="bg-white rounded-xl border border-gray-200 p-8">
         <h1 className="text-3xl font-bold text-gray-900 mb-2">Terms and Conditions</h1>
-        <p className="text-gray-500 mb-8">Effective date: March 5, 2026</p>
+        <p className="text-gray-500 mb-8">Effective date: {LEGAL_DOCUMENT_DATE}</p>
 
         <div className="space-y-8 text-gray-700">
           {/* Agreement */}

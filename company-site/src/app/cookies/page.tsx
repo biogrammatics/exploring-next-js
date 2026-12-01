@@ -7,6 +7,7 @@ import {
   THIRD_PARTIES,
   availableCategories,
 } from "@/lib/consent";
+import { LEGAL_DOCUMENT_DATE } from "@/lib/site";
 
 export const metadata = {
   // Bare title: the root layout's template appends "| BioGrammatics".
@@ -34,11 +35,6 @@ export const metadata = {
  * the banner, and in the toggle together.
  */
 
-// Set by hand. The old page called new Date() here, so it always claimed to
-// have been reviewed today — the one date on a legal document that has to be
-// true was the one guaranteed to be wrong.
-const LAST_UPDATED = "November 30, 2026";
-
 export default function CookiePolicyPage() {
   const optional = availableCategories();
 
@@ -46,7 +42,7 @@ export default function CookiePolicyPage() {
     <DismissToReturn>
       <div className="bg-white rounded-xl border border-gray-200 p-8">
         <h1 className="text-3xl font-bold text-gray-900 mb-2">Cookie Policy</h1>
-        <p className="text-gray-500 mb-8">Last updated: {LAST_UPDATED}</p>
+        <p className="text-gray-500 mb-8">Last updated: {LEGAL_DOCUMENT_DATE}</p>
 
         <div className="space-y-8 text-gray-700">
           <section>

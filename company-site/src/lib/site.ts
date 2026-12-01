@@ -25,6 +25,23 @@ const DEFAULT_SITE_URL = "https://beta.biogrammatics.com";
 export const SITE_NAME = "BioGrammatics";
 
 /**
+ * The date carried by /privacy, /terms and /cookies. Set to the planned
+ * public launch, so all three legal documents agree on when they took effect.
+ *
+ * A literal, and shared, for two reasons. /privacy computed this with
+ * `new Date()`, so it claimed to have been reviewed today, every day — the one
+ * date on a legal document that has to be true was the one guaranteed to be
+ * wrong. And the three pages previously carried three unrelated dates.
+ *
+ * It is deliberately ahead of today while the site is still unindexed
+ * (SITE_INDEXABLE false). If launch moves, move this with it: a public legal
+ * document dated in the future reads as carelessness. If one document is ever
+ * revised on its own, give that page its own constant rather than dragging the
+ * other two forward.
+ */
+export const LEGAL_DOCUMENT_DATE = "January 1, 2027";
+
+/**
  * Paths that must never be indexed, even once the site is public: anything
  * behind a login, anything transactional, and the API surface. Shared by
  * robots.ts and sitemap.ts so the two cannot drift apart.
