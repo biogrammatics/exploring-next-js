@@ -5,6 +5,32 @@ databases:
     plan: 0.1c-256mb
     databaseName: biogrammatics
     user: biogrammatics
+    # No external access (closes H58). Nothing outside Render needs to reach
+    # this: `DATABASE_URL` is wired from `fromDatabase.property:
+    # connectionString`, which is the INTERNAL hostname, so the web service,
+    # the worker and the pre-deploy `prisma db push` all connect over the
+    # private network — which this list does not govern. Ad-hoc work goes
+    # through the service's Shell or a One-Off Job.
+    #
+    # 192.0.2.1 is TEST-NET-1 (RFC 5737): reserved for documentation and not
+    # routable on the public internet, so nothing can ever originate from it.
+    # It is a deliberate "nobody" that satisfies the need for at least one
+    # entry. Render's spec documents `ipAllowList: []` as "only allow internal
+    # connections", which reads better — but this entry is the state actually
+    # measured as blocking (see below), so the sync is a no-op rather than a
+    # bet on semantics nothing here has tested. Try [] only with a probe ready.
+    #
+    # How to verify, because the obvious tests lie. Render terminates TCP and
+    # the TLS negotiation at an edge proxy BEFORE applying this list, so
+    # `nc -z host 5432` succeeds and a Postgres SSLRequest still answers "S"
+    # whether or not external access is allowed. Both read as "wide open" when
+    # it is shut. Only a real connection attempt reaches the filter: send a
+    # StartupMessage and the connection is closed with no reply. 2026-12-01,
+    # three for three, while /, /vectors, /strains and /api/health all stayed
+    # 200 — the internal path untouched.
+    ipAllowList:
+      - source: 192.0.2.1/32
+        description: no external access - use Render Shell
 
 services:
   - type: web
