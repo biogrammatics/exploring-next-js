@@ -48,7 +48,7 @@ export default async function AdminTrafficPage() {
 
   const since = startOfUtcDay(WINDOW_DAYS - 1);
 
-  const [byChannel, byBot, aiPaths, recent, totalRaw, oldestRaw] = await Promise.all([
+  const [byChannel, byBot, aiPaths, recent, totalRaw, oldestRaw, unnamed] = await Promise.all([
     prisma.dailyTraffic.groupBy({
       by: ["channel"],
       where: { day: { gte: since } },
@@ -87,7 +87,36 @@ export default async function AdminTrafficPage() {
     }),
     prisma.requestLog.count(),
     prisma.requestLog.findFirst({ orderBy: { at: "asc" }, select: { at: true } }),
+    // Automated traffic the classifier could not name. Grouped on the raw
+    // rows rather than on UserAgent.channel, because that column records
+    // whatever the string was first seen doing and is no longer a reliable
+    // description of it (see request-log-writer.ts).
+    prisma.requestLog.groupBy({
+      by: ["userAgentId"],
+      where: {
+        at: { gte: since },
+        channel: "OTHER_BOT",
+        botName: null,
+        userAgentId: { not: null },
+      },
+      _count: { _all: true },
+      orderBy: { _count: { id: "desc" } },
+      take: 12,
+    }),
   ]);
+
+  const unnamedAgents = await prisma.userAgent.findMany({
+    where: { id: { in: unnamed.map((r) => r.userAgentId).filter((id) => id !== null) } },
+    select: { id: true, value: true, lastSeen: true },
+  });
+  const agentValues = new Map(unnamedAgents.map((a) => [a.id, a]));
+  const unnamedRows = unnamed
+    .map((r) => ({
+      value: agentValues.get(r.userAgentId!)?.value ?? "(unknown)",
+      lastSeen: agentValues.get(r.userAgentId!)?.lastSeen ?? null,
+      count: r._count._all,
+    }))
+    .filter((r) => r.value !== "(unknown)");
 
   const channelTotals = new Map<RequestChannel, number>();
   for (const row of byChannel) channelTotals.set(row.channel, row._sum.count ?? 0);
@@ -228,6 +257,52 @@ export default async function AdminTrafficPage() {
           </section>
         </>
       )}
+
+      {/*
+        The crawler table in lib/request-log.ts will always lag: new AI
+        crawlers appear constantly and an unlisted one merely matches the
+        generic "bot" token, landing in OTHER_BOT — the bucket nobody watches.
+        Reflectionbot arrived on 2026-12-01 and did exactly that.
+
+        So rather than chase a published list (mostly SEO blogs, and a
+        measurable share of AI user-agents are spoofed), this panel makes the
+        gap visible. Anything here that names an AI company belongs in
+        AI_CRAWLERS, and adding it is a one-line change.
+      */}
+      <section className="bg-white rounded-xl border border-gray-200 p-6">
+        <h2 className="text-lg font-semibold text-gray-900 mb-1">
+          Automated, but unrecognised
+        </h2>
+        <p className="text-sm text-gray-500 mb-4">
+          Bots the classifier could not name, by request count over the last{" "}
+          {WINDOW_DAYS} days. Worth a glance now and then: if one of these is an AI
+          crawler, it is being counted as a generic script and its reads are missing
+          from the AI numbers above. Add it to <code>AI_CRAWLERS</code> in{" "}
+          <code>lib/request-log.ts</code>.
+        </p>
+        {unnamedRows.length === 0 ? (
+          <p className="text-sm text-gray-500">Nothing unrecognised.</p>
+        ) : (
+          <ul className="space-y-2">
+            {unnamedRows.map((row) => (
+              <li
+                key={row.value}
+                className="flex justify-between gap-4 border-b border-gray-100 pb-2 last:border-0"
+              >
+                <span
+                  className="text-xs font-mono text-gray-700 break-all"
+                  title={row.value}
+                >
+                  {row.value}
+                </span>
+                <span className="text-sm text-gray-900 font-medium tabular-nums shrink-0">
+                  {row.count.toLocaleString()}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
 
       <section className="bg-white rounded-xl border border-gray-200 p-6">
         <h2 className="text-lg font-semibold text-gray-900 mb-1">Recently seen</h2>

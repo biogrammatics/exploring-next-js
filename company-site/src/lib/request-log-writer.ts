@@ -120,9 +120,18 @@ async function resolveUserAgentIds(rows: PendingRow[]): Promise<void> {
   if (userAgentIds.size > MAX_CACHED_USER_AGENTS) userAgentIds.clear();
 
   for (const value of unknown) {
-    // Classification is a property of the string, so the row that first
-    // introduced it carries the verdict. `update` keeps lastSeen moving, which
-    // is how a crawler that stops visiting becomes visible.
+    // The row that first introduced the string carries the verdict. `update`
+    // keeps lastSeen moving, which is how a crawler that stops visiting
+    // becomes visible.
+    //
+    // This was once exactly true — classification was a pure function of the
+    // user-agent. It no longer is: `looksLikeProbe` also considers the path,
+    // so an ordinary Chrome string first seen fetching `/.env` is recorded
+    // here as OTHER_BOT/"probe" even though real people use that same string.
+    // Nothing reads these two columns for counting — RequestLog.channel is
+    // per-row and correct, and the admin page groups on DailyTraffic — so the
+    // consequence is confined to this table's own description of a string.
+    // Anything that starts trusting UserAgent.channel needs to revisit it.
     const row = rows.find((r) => r.userAgent?.slice(0, MAX_USER_AGENT) === value);
     const record = await prisma.userAgent.upsert({
       where: { value },

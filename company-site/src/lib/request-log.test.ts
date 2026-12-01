@@ -55,6 +55,25 @@ describe("AI crawlers", () => {
     );
   });
 
+  it("names Reflectionbot rather than filing it as a generic script", () => {
+    // It merely contains "bot", so before it was listed it matched
+    // GENERIC_BOT_TOKENS and became an unnamed OTHER_BOT. Observed on this
+    // site 2026-12-01 fetching /robots.txt — the first AI crawler to visit,
+    // and it was counted as a script.
+    expect(
+      classify(
+        "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; Reflectionbot/1.0; +https://reflection.ai/bot) Chrome/151.0.0.0 Safari/537.36",
+      ),
+    ).toEqual({ channel: "AI_CRAWLER", botName: "Reflectionbot" });
+  });
+
+  it("still recognises Anthropic's legacy Claude-Web token", () => {
+    expect(classify("Mozilla/5.0 (compatible; Claude-Web/1.0)")).toEqual({
+      channel: "AI_CRAWLER",
+      botName: "Claude-Web",
+    });
+  });
+
   it("prefers a named crawler over the generic bot tokens", () => {
     // Every UA above contains "bot". If the generic list were consulted first,
     // the whole AI table would be dead code.

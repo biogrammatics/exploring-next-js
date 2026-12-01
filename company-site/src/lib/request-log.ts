@@ -70,7 +70,16 @@ const AI_CRAWLERS: ReadonlyArray<readonly [token: string, name: string]> = [
   ["claudebot", "ClaudeBot"],
   ["claude-user", "Claude-User"],
   ["claude-searchbot", "Claude-SearchBot"],
+  ["claude-web", "Claude-Web"],
   ["anthropic-ai", "anthropic-ai"],
+  // Seen on this site 2026-12-01 fetching /robots.txt, self-identifying as
+  // +https://reflection.ai/bot. It was filed as generic OTHER_BOT because it
+  // merely contains "bot" — the first AI crawler to visit, counted as a
+  // script. Added from an observation rather than from a list, which is the
+  // standard this table holds to: published crawler inventories are mostly
+  // SEO blogs, and a measurable share of AI user-agents are spoofed, so a
+  // name goes in here when something actually arrives wearing it.
+  ["reflectionbot", "Reflectionbot"],
   ["perplexitybot", "PerplexityBot"],
   ["perplexity-user", "Perplexity-User"],
   ["applebot-extended", "Applebot-Extended"],
