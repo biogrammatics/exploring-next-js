@@ -27,6 +27,9 @@ export const DEFAULT_PAYMENT_TERMS_DAYS = 30;
 export const MAX_PO_NUMBER_LENGTH = 140;
 const PO_FIELD_NAME = "Purchase order";
 
+/** Stripe's tax code for delivery charges. */
+export const SHIPPING_TAX_CODE = "txcd_92010001";
+
 export class InvoicingUnavailableError extends Error {
   constructor() {
     super("Stripe is not configured; STRIPE_SECRET_KEY is unset.");
@@ -38,6 +41,14 @@ export interface InvoiceLine {
   description: string;
   /** Cents. Always the extended total, never the unit price. */
   amount: number;
+  /**
+   * Stripe tax code. Omitted for products, which take the account default
+   * (txcd_99999999, general tangible goods). Shipping is given its own code
+   * because states tax delivery differently from the goods delivered, and
+   * California — the only jurisdiction currently registered — generally does
+   * not tax separately stated shipping at all.
+   */
+  taxCode?: string;
 }
 
 type OrderForInvoice = {
@@ -73,7 +84,11 @@ export function buildInvoiceLines(order: OrderForInvoice): InvoiceLine[] {
       order.shippingMethod && order.shippingMethod !== SHIPPING_PENDING_QUOTE
         ? order.shippingMethod
         : "Shipping";
-    lines.push({ description: `Shipping: ${method}`, amount: order.shippingCost });
+    lines.push({
+      description: `Shipping: ${method}`,
+      amount: order.shippingCost,
+      taxCode: SHIPPING_TAX_CODE,
+    });
   }
 
   return lines;
@@ -180,6 +195,24 @@ export function orderAddress(order: AddressSource): StripeAddress | null {
   };
 }
 
+/**
+ * Total tax on an invoice, in cents.
+ *
+ * Stripe has moved this between a flat `tax` field and a `total_taxes`
+ * breakdown depending on API version, so read whichever is present rather
+ * than assuming one.
+ */
+function invoiceTax(invoice: Stripe.Invoice): number | null {
+  const withTotals = invoice as unknown as {
+    total_taxes?: Array<{ amount?: number }>;
+    tax?: number | null;
+  };
+  if (Array.isArray(withTotals.total_taxes)) {
+    return withTotals.total_taxes.reduce((sum, t) => sum + (t.amount ?? 0), 0);
+  }
+  return typeof withTotals.tax === "number" ? withTotals.tax : null;
+}
+
 export interface IssueInvoiceResult {
   invoiceId: string;
   hostedInvoiceUrl: string | null;
@@ -283,6 +316,11 @@ export async function issueInvoiceForOrder(
     collection_method: "send_invoice",
     days_until_due: termsDays,
     pending_invoice_items_behavior: "exclude",
+    // Without this Stripe calculates nothing, however the account is
+    // registered. Tax is charged only where there is a registration — today
+    // California alone — so an order shipping anywhere else is correctly
+    // taxed at zero rather than being missed.
+    automatic_tax: { enabled: true },
     custom_fields: poCustomFields(poNumber),
     description: `BioGrammatics order ${order.orderNumber}`,
     metadata: { orderId: order.id, orderNumber: order.orderNumber },
@@ -296,6 +334,7 @@ export async function issueInvoiceForOrder(
       currency: "usd",
       amount: line.amount,
       description: line.description,
+      ...(line.taxCode ? { tax_code: line.taxCode } : {}),
     });
   }
 
@@ -308,6 +347,13 @@ export async function issueInvoiceForOrder(
       ? new Date(finalized.due_date * 1000)
       : null;
 
+  // Tax is computed at finalization, so the order's own total was written
+  // before it existed. Take what Stripe actually billed rather than
+  // recomputing it: the invoice is the document the customer pays against,
+  // and the two must not disagree.
+  const taxAmount = invoiceTax(sent) ?? invoiceTax(finalized) ?? 0;
+  const billedTotal = sent.total ?? finalized.total ?? order.total + taxAmount;
+
   const { count } = await prisma.order.updateMany({
     where: { id: order.id, status: "INVOICE_REQUESTED" },
     data: {
@@ -315,6 +361,8 @@ export async function issueInvoiceForOrder(
       stripeInvoiceId: invoice.id,
       stripeCustomerId: customerId,
       paymentTermsDays: termsDays,
+      taxAmount,
+      total: billedTotal,
       poNumber: poNumber ?? undefined,
       // An invoiced order is committed when the invoice goes out, not when it
       // is paid, so this is where it is "ordered". The webhook deliberately

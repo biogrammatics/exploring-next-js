@@ -25,6 +25,7 @@ function order(over: Partial<OrderConfirmationInput> = {}): OrderConfirmationInp
     ],
     subtotal: 50000,
     shippingCost: 2000,
+    taxAmount: 0,
     total: 52000,
     shippingMethod: "FedEx Ground®",
     shippingName: "Ada Lovelace",

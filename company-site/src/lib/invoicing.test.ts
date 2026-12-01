@@ -7,6 +7,7 @@ import {
   resolveTermsDays,
   DEFAULT_PAYMENT_TERMS_DAYS,
   MAX_PO_NUMBER_LENGTH,
+  SHIPPING_TAX_CODE,
 } from "./invoicing";
 import { SHIPPING_PENDING_QUOTE } from "./order-status";
 
@@ -57,7 +58,14 @@ describe("buildInvoiceLines", () => {
       order({ shippingCost: 4200, shippingMethod: "FedEx Priority Overnight" })
     );
     expect(lines).toEqual([
-      { description: "Shipping: FedEx Priority Overnight", amount: 4200 },
+      {
+        description: "Shipping: FedEx Priority Overnight",
+        amount: 4200,
+        // Delivery carries its own tax code: states tax shipping differently
+        // from the goods shipped, and California generally does not tax
+        // separately stated delivery at all.
+        taxCode: SHIPPING_TAX_CODE,
+      },
     ]);
   });
 

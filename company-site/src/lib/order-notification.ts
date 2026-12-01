@@ -39,6 +39,8 @@ export interface OrderConfirmationInput {
   /** Cents. */
   subtotal: number;
   shippingCost: number;
+  /** Cents. Zero outside jurisdictions where we are registered to collect. */
+  taxAmount: number;
   total: number;
   shippingMethod: string | null;
   shippingName: string | null;
@@ -132,6 +134,9 @@ export function orderConfirmationEmail(input: OrderConfirmationInput): {
     ``,
     `Subtotal: ${formatUsd(input.subtotal)}`,
     shippingLine(input),
+    // Only shown when charged: a "$0.00 tax" line on an out-of-state order
+    // invites a question that has no interesting answer.
+    input.taxAmount > 0 ? `Sales tax: ${formatUsd(input.taxAmount)}` : null,
     `Total: ${formatUsd(input.total)}`,
     ``,
     paymentSummary(input),
@@ -174,6 +179,7 @@ export function orderConfirmationEmail(input: OrderConfirmationInput): {
         : `Shipping${input.shippingMethod ? ` (${input.shippingMethod})` : ""}`,
       shippingUnpriced(input) ? "to be quoted" : formatUsd(input.shippingCost)
     )}
+    ${input.taxAmount > 0 ? row("Sales tax", formatUsd(input.taxAmount)) : ""}
     ${row("Total", formatUsd(input.total), true)}
   </table>
 
@@ -226,6 +232,7 @@ export async function sendOrderConfirmation(
       lines: flattenOrderLines(order),
       subtotal: order.subtotal,
       shippingCost: order.shippingCost,
+      taxAmount: order.taxAmount,
       total: order.total,
       shippingMethod: order.shippingMethod,
       shippingName: order.shippingName,
