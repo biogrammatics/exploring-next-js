@@ -166,6 +166,8 @@ An independent review of `b18f89a` (`CODEX_ASTRA.md`) ran six adversarial probes
 
 | 🟡 **M57** | Legal | `/cookies` was unmodified create-next-app boilerplate describing a different website: Google Analytics cookies (`_ga`, `_gid`, `_gat`), a Marketing category for "ad targeting and campaign measurement", and the promises "Accept or reject non-essential cookies when you first visit" and "Change your cookie preferences at any time". The site set no cookie at all for an anonymous visitor, loaded no third-party script, and had no banner or preferences UI anywhere. Overstating collection is odd; promising a control that does not exist is a representation the site cannot honour, and is what a pharma customer's procurement review checks. | ✅ Fixed — 2026-11-30: `src/lib/consent.ts` is the single source of truth; the policy page, the banner and the script gate all render from it, so they cannot disagree again. Consent is recorded in `cookie_consent` (`<version>:<granted,…>`), versioned like `SESSION_AUTH_VERSION`. No optional category is offered, and no banner shown, unless its technology is actually configured — today nothing is, so the policy says so. |
 
+| 🟠 **H58** | Infra | Render Postgres accepts connections from any address on the internet. Observed in the dashboard 2026-11-30: Inbound IP Restrictions inherit a workspace-level rule of `0.0.0.0/0` ("everywhere") with no Postgres-specific rules set, so the external endpoint is reachable from anywhere and the password is the only barrier. Postgres does not rate-limit authentication attempts, so this turns any credential disclosure — a leaked `.env`, a shared connection string, a stolen laptop — into immediate remote access to customer orders, emails and sessions, with no network boundary to cross. | ❌ Open — neither service needs it: `render.yaml` wires `DATABASE_URL` from `fromDatabase.property: connectionString`, the *internal* hostname, so web and worker reach the database over Render's private network regardless. Restrict to known addresses, or remove external access entirely and use `render psql` for ad-hoc work. This is Render's default rather than a deliberate choice, but the rule lives at **workspace** level, so narrowing it there affects every resource in the workspace — add a Postgres-specific rule instead. Decide before launch, while the only data at risk is test data. |
+
 Astra also confirmed, and this audit adopts: keep authorization beside data access rather than adding a blanket proxy; keep the Next.js monolith plus worker; do not make every optional integration's secret mandatory in every service; treat `SECURITY_README.md` as an unimplemented proposal (M41).
 
 ---
@@ -191,6 +193,7 @@ Astra also confirmed, and this audit adopts: keep authorization beside data acce
 - [ ] H37 — rate limiting + uniform `check-email`
 - [ ] H39 — declare all env vars in `render.yaml`; add fail-fast `lib/env.ts` (closes L27)
 - [ ] H38 — optimizer in a `worker_threads` Worker with a deadline
+- [ ] H58 — close the database's `0.0.0.0/0` inbound rule (Postgres-specific rule, not the workspace one); services already use the internal hostname
 - [ ] ~~`src/proxy.ts` matcher on `/admin`, `/api/admin`, `/api/twist`~~ Demoted (Astra): authorization stays next to data access via the guard helpers; a blanket admin matcher would break the deliberately public file routes under `/api/admin/files`. Revisit only after those move to a public path.
 
 **Phase B — Correctness and robustness**
@@ -204,7 +207,7 @@ Astra also confirmed, and this audit adopts: keep authorization beside data acce
 **Phase C — Public site honesty (before any marketing push)**
 - [ ] Codex 11 — implement or remove `/subscriptions`, `/services`, `/path-to-protein`
 - [ ] Codex 12 — wire strain add-to-cart (persistence already exists) or show "Request availability"
-- [ ] Codex 17 — fixed legal revision dates; remove unverifiable claims; counsel review
+- [ ] Codex 17 — ~~fixed legal revision dates~~ (done 2026-11-30: all three pages read `LEGAL_DOCUMENT_DATE` from `lib/site.ts`, set to the 1 Jan 2027 launch; `/privacy` had been computing it with `new Date()`); remove unverifiable claims; counsel review
 - [ ] M24 remainder — `error.tsx`, `not-found.tsx`, `loading.tsx`, `sitemap.ts`, `robots.ts`; Codex 14/15
 
 **Phase D — Cleanup**
