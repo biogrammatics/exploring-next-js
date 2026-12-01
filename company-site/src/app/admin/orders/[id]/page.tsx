@@ -3,6 +3,7 @@ import { requireAdminPage } from "@/lib/auth-guards";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { OrderStatusForm } from "./order-status-form";
+import { InvoicePanel } from "./invoice-panel";
 import { orderLineInclude, flattenOrderLines } from "@/lib/order-lines";
 import {
   ORDER_STATUS_COLORS,
@@ -96,6 +97,19 @@ export default async function AdminOrderDetailPage({
           </div>
         </div>
         <OrderStatusForm orderId={order.id} currentStatus={order.status} />
+      </div>
+
+      <div>
+        <InvoicePanel
+          orderId={order.id}
+          orderNumber={order.orderNumber}
+          status={order.status}
+          stripeInvoiceId={order.stripeInvoiceId}
+          poNumber={order.poNumber}
+          paymentTermsDays={order.paymentTermsDays}
+          invoiceSentAt={order.invoiceSentAt}
+          invoiceDueAt={order.invoiceDueAt}
+        />
       </div>
 
       {shippingPending && (

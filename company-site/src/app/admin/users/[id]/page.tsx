@@ -7,6 +7,7 @@ import {
   requireAdminPage,
 } from "@/lib/auth-guards";
 import { revalidatePath } from "next/cache";
+import { InvoicingForm } from "./invoicing-form";
 
 export default async function AdminUserDetailPage({
   params,
@@ -212,6 +213,19 @@ export default async function AdminUserDetailPage({
             </ul>
           </div>
         </div>
+      )}
+
+      {/* Credit terms — SUPER_ADMIN only, same authority as roles above:
+          this decides that every future order ships before payment. */}
+      {isSuperAdmin && (
+        <InvoicingForm
+          userId={user.id}
+          userEmail={user.email}
+          invoicingEnabled={user.invoicingEnabled}
+          paymentTermsDays={user.paymentTermsDays}
+          billingContactEmail={user.billingContactEmail}
+          invoicingApprovedAt={user.invoicingApprovedAt}
+        />
       )}
 
       <div className="bg-white border rounded-lg p-6">

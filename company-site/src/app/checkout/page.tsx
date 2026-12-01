@@ -32,6 +32,11 @@ export default function CheckoutPage() {
   const [loading, setLoading] = useState(false);
   const [createAccount, setCreateAccount] = useState(false);
   const [smsOptIn, setSmsOptIn] = useState(false);
+  // The client never learns whether this account is approved for terms: it
+  // only asks to be invoiced, and the server decides whether to bill now or
+  // park the order for approval. Nothing about the credit decision is
+  // exposed to the browser.
+  const [paymentMethod, setPaymentMethod] = useState<"card" | "invoice">("card");
 
   const [address, setAddress] = useState<ShippingAddress>({
     name: "",
@@ -174,6 +179,7 @@ export default function CheckoutPage() {
             : null,
           createAccount: !session && createAccount,
           smsOptIn,
+          paymentMethod,
         }),
       });
 
@@ -607,12 +613,55 @@ export default function CheckoutPage() {
                       </span>
                     </div>
                   </div>
+                  {session && (
+                    <fieldset className="border-t border-gray-200 pt-4 mb-4">
+                      <legend className="sr-only">Payment method</legend>
+                      <p className="text-sm font-medium text-gray-800 mb-2">
+                        How would you like to pay?
+                      </p>
+                      <label className="flex items-start gap-2 mb-2 cursor-pointer">
+                        <input
+                          type="radio"
+                          name="paymentMethod"
+                          value="card"
+                          checked={paymentMethod === "card"}
+                          onChange={() => setPaymentMethod("card")}
+                          className="mt-1"
+                        />
+                        <span className="text-sm text-gray-700">
+                          <span className="font-medium">Pay by card now</span>
+                          <br />
+                          You will be taken to our payment provider.
+                        </span>
+                      </label>
+                      <label className="flex items-start gap-2 cursor-pointer">
+                        <input
+                          type="radio"
+                          name="paymentMethod"
+                          value="invoice"
+                          checked={paymentMethod === "invoice"}
+                          onChange={() => setPaymentMethod("invoice")}
+                          className="mt-1"
+                        />
+                        <span className="text-sm text-gray-700">
+                          <span className="font-medium">Request an invoice</span>
+                          <br />
+                          For purchase orders and accounts paying on terms. We
+                          email an invoice you can pay by card or bank transfer.
+                        </span>
+                      </label>
+                    </fieldset>
+                  )}
                   <button
                     type="submit"
                     disabled={loading || (!selectedRate && !ratesFallback)}
                     className="w-full bg-blue-600 text-white py-3 rounded-lg hover:bg-blue-700 font-medium disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
                   >
-                    {loading ? "Processing..." : "Continue to Payment"}
+                    {loading
+                      ? "Processing..."
+                      : paymentMethod === "invoice"
+                        ? "Place order and request invoice"
+                        : "Continue to Payment"}
                   </button>
                   <Link
                     href="/cart"
