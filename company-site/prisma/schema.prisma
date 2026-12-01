@@ -683,7 +683,21 @@ model Order {
   customerEmail         String
   stripeSessionId       String?     @unique
   stripePaymentIntentId String?     @unique
-  stripeInvoiceId       String?     @unique
+  // Indexed, not @unique. The Render pre-deploy runs `prisma db push`
+  // WITHOUT --accept-data-loss, and Prisma classifies adding a unique
+  // constraint to an existing table as a data-loss risk whether or not
+  // duplicates could exist — so @unique here fails every deploy. (Every
+  // existing row is NULL and Postgres permits many NULLs under a unique
+  // index, so the constraint would in fact have applied cleanly; the check
+  // is static and does not look.)
+  //
+  // One invoice per order is still enforced, in code: issueInvoiceForOrder
+  // refuses an order that already carries an invoice id, and its final write
+  // is a conditional update on status = INVOICE_REQUESTED, so a second issue
+  // cannot commit. The index is what the webhook needs to find an order by
+  // invoice id. Restore the database-level constraint with a real migration
+  // once migrations are baselined (AUDIT C4 / A6).
+  stripeInvoiceId       String?
   stripeCustomerId      String?
 
   // Invoicing (set when the order is billed on terms rather than by card).
@@ -747,6 +761,7 @@ model Order {
   @@index([customerEmail])
   @@index([orderNumber])
   @@index([status])
+  @@index([stripeInvoiceId])
 }
 
 // Generic product order item (for backward compatibility)
