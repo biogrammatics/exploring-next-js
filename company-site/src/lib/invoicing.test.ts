@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   buildInvoiceLines,
+  orderAddress,
   poCustomFields,
   resolveInvoiceEmail,
   resolveTermsDays,
@@ -152,5 +153,67 @@ describe("poCustomFields", () => {
 
   it("trims, so a pasted PO does not carry whitespace onto the invoice", () => {
     expect(poCustomFields("  PO-9  ")![0].value).toBe("PO-9");
+  });
+});
+
+
+describe("orderAddress", () => {
+  const shipping = {
+    shippingAddress1: "1011 Oriole Way",
+    shippingAddress2: null,
+    shippingCity: "San Marcos",
+    shippingState: "CA",
+    shippingZip: "92078",
+    shippingCountry: "US",
+  };
+
+  it("gives Stripe an address so tax location can resolve", () => {
+    // Without this the customer reads "tax location: unknown" even though
+    // checkout collected a full address.
+    expect(orderAddress(shipping)).toEqual({
+      line1: "1011 Oriole Way",
+      line2: undefined,
+      city: "San Marcos",
+      state: "CA",
+      postal_code: "92078",
+      country: "US",
+    });
+  });
+
+  it("prefers the billing address when there is one", () => {
+    const result = orderAddress({
+      ...shipping,
+      billingAddress1: "PO Box 9",
+      billingCity: "Carlsbad",
+      billingState: "CA",
+      billingZip: "92011",
+      billingCountry: "US",
+    });
+    expect(result?.line1).toBe("PO Box 9");
+    expect(result?.postal_code).toBe("92011");
+  });
+
+  it("does not mix the two addresses together", () => {
+    // Taking line1 from billing and city from shipping would produce an
+    // address that exists nowhere.
+    const result = orderAddress({
+      ...shipping,
+      billingAddress1: "PO Box 9",
+      billingCountry: "US",
+    });
+    expect(result?.line1).toBe("PO Box 9");
+    expect(result?.city).toBeUndefined();
+  });
+
+  it("returns nothing when there is no country to locate", () => {
+    expect(orderAddress({})).toBeNull();
+    expect(orderAddress({ shippingCity: "San Marcos" })).toBeNull();
+  });
+
+  it("omits blank fields rather than sending empty strings", () => {
+    const result = orderAddress({ ...shipping, shippingState: "   ", shippingCity: "" });
+    expect(result?.state).toBeUndefined();
+    expect(result?.city).toBeUndefined();
+    expect(result?.country).toBe("US");
   });
 });

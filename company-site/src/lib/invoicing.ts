@@ -122,6 +122,64 @@ export function poCustomFields(
   return [{ name: PO_FIELD_NAME, value: value.slice(0, MAX_PO_NUMBER_LENGTH) }];
 }
 
+
+export interface StripeAddress {
+  line1?: string;
+  line2?: string;
+  city?: string;
+  state?: string;
+  postal_code?: string;
+  country?: string;
+}
+
+type AddressSource = {
+  billingAddress1?: string | null;
+  billingAddress2?: string | null;
+  billingCity?: string | null;
+  billingState?: string | null;
+  billingZip?: string | null;
+  billingCountry?: string | null;
+  shippingAddress1?: string | null;
+  shippingAddress2?: string | null;
+  shippingCity?: string | null;
+  shippingState?: string | null;
+  shippingZip?: string | null;
+  shippingCountry?: string | null;
+};
+
+/**
+ * The address to put on the Stripe customer, billing first then shipping.
+ *
+ * Without one, Stripe cannot determine a tax location and reports the
+ * customer as "unknown" even though checkout collected a full address.
+ * Checkout today only captures a shipping address, so that is usually what
+ * this returns.
+ *
+ * Returns null below a country code: a partial address is worse than none,
+ * because it looks populated while still failing location lookup.
+ */
+export function orderAddress(order: AddressSource): StripeAddress | null {
+  const billing = order.billingCountry ? "billing" : null;
+  const shipping = order.shippingCountry ? "shipping" : null;
+  const which = billing ?? shipping;
+  if (!which) return null;
+
+  const pick = (field: string): string | undefined => {
+    const key = `${which}${field}` as keyof AddressSource;
+    const value = order[key];
+    return typeof value === "string" && value.trim() ? value : undefined;
+  };
+
+  return {
+    line1: pick("Address1"),
+    line2: pick("Address2"),
+    city: pick("City"),
+    state: pick("State"),
+    postal_code: pick("Zip"),
+    country: pick("Country"),
+  };
+}
+
 export interface IssueInvoiceResult {
   invoiceId: string;
   hostedInvoiceUrl: string | null;
@@ -169,16 +227,51 @@ export async function issueInvoiceForOrder(
   const termsDays = resolveTermsDays(options.termsDays, null);
   const poNumber = options.poNumber ?? order.poNumber;
 
-  // Reuse the customer record when we have one, so a repeat buyer's invoices
-  // collect under a single Stripe customer rather than fragmenting.
-  let customerId = order.stripeCustomerId;
+  // Find this buyer's existing Stripe customer before making another one.
+  //
+  // This previously only consulted order.stripeCustomerId, which is null for
+  // every new order, so EVERY invoice created a fresh customer. Stripe assigns
+  // an invoice_prefix per customer, so the numbering also restarted at -0001
+  // each time and one person accumulated duplicate records.
+  //
+  // Three places to look, most authoritative first: this order, the account,
+  // then Stripe itself by email — the last of which is what a guest, who has
+  // no account row to remember anything, relies on.
+  const name = order.billingName || order.shippingName || undefined;
+  const address = orderAddress(order);
+
+  let customerId = order.stripeCustomerId ?? order.user?.stripeCustomerId ?? null;
+
   if (!customerId) {
+    const existing = await stripe.customers.list({ email, limit: 1 });
+    customerId = existing.data[0]?.id ?? null;
+  }
+
+  if (customerId) {
+    // Backfill an address onto a customer that has none, so tax location
+    // resolves. Only when absent: an address already on the record may be a
+    // deliberate billing address that this order's shipping should not clobber.
+    const current = await stripe.customers.retrieve(customerId);
+    if (!current.deleted && !current.address && address) {
+      await stripe.customers.update(customerId, { address, name });
+    }
+  } else {
     const customer = await stripe.customers.create({
       email,
-      name: order.billingName || order.shippingName || undefined,
+      name,
+      ...(address ? { address } : {}),
       metadata: { orderId: order.id, orderNumber: order.orderNumber },
     });
     customerId = customer.id;
+  }
+
+  // Remember it on the account so the next order skips the lookup entirely.
+  // A guest has no account, so their continuity rests on the email search.
+  if (order.userId && order.user?.stripeCustomerId !== customerId) {
+    await prisma.user.update({
+      where: { id: order.userId },
+      data: { stripeCustomerId: customerId },
+    });
   }
 
   // Create the invoice BEFORE its items, with pending items excluded. Stripe

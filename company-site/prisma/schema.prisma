@@ -41,6 +41,13 @@ model User {
   // Twist Bioscience integration
   twistUsername String?
 
+  // The customer's Stripe record, so a repeat buyer's invoices collect under
+  // one customer instead of a fresh one per order. Stripe assigns an
+  // invoice_prefix per customer, so fragmenting also restarts the invoice
+  // numbering at -0001 every time. Not @unique: see the note on
+  // Order.stripeInvoiceId about `db push` and unique constraints.
+  stripeCustomerId String?
+
   // UNUSED. Any customer may ask to be invoiced, so there is no approval gate
   // and nothing reads `invoicingEnabled`, `paymentTermsDays`,
   // `invoicingApprovedAt` or `invoicingApprovedById`.
@@ -84,6 +91,8 @@ model User {
 
   // Codon optimization jobs
   codonOptimizationJobs CodonOptimizationJob[]
+
+  @@index([stripeCustomerId])
 }
 
 model Account {
