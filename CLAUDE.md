@@ -108,7 +108,13 @@ do not re-implement.
   `classifyRequest` is the judgment and is pure; the writer is plumbing.
   Two orderings in it are load-bearing and tested: AI crawlers before search
   crawlers (`applebot` ⊂ `Applebot-Extended`), AI referrers before search
-  referrers (`gemini.google.com` is a Google host). Only paths outside
+  referrers (`gemini.google.com` is a Google host). `isPageRequest` gates on
+  `Sec-Fetch-Dest` and is the only thing keeping one page view from becoming
+  eleven rows — Next prefetches every link in the nav, and those arrive with
+  no `RSC` header and no visible `_rsc` parameter, so nothing else separates
+  them. Absent means a non-browser client and is always counted; that is how
+  crawlers get in. The accepted cost is that an in-site click looks exactly
+  like a prefetch, so the log counts arrivals, not onward browsing. Only paths outside
   `PRIVATE_PATH_PREFIXES` are logged and only the referrer's host is stored —
   no IPs, no identifiers — which is why it needs no consent. Raw rows are
   pruned to `REQUEST_LOG_RETENTION_DAYS`; `DailyTraffic` is the permanent

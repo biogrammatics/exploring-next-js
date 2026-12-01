@@ -111,8 +111,10 @@ export default async function AdminTrafficPage() {
         <p className="text-gray-600 mt-1">
           Public pages only, last {WINDOW_DAYS} days (UTC). Recorded on the server, so this
           counts crawlers — which run no JavaScript and are invisible to browser-based
-          analytics — as well as people.
-        </p>
+          analytics — as well as people. One row is one page asked for: the data fetches
+          the site makes behind a page are not counted, which also means clicking onward
+          within the site does not add a row.
+</p>
       </div>
 
       {total === 0 ? (

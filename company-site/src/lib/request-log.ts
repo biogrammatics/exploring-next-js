@@ -257,6 +257,52 @@ export function classifyRequest(facts: RequestFacts): Classification {
   return { channel: "REFERRAL", botName: null };
 }
 
+/**
+ * Whether this request is a page someone asked for, rather than data fetched
+ * behind one.
+ *
+ * Measured against a production build on 2026-12-01, because the obvious
+ * discriminators do not survive contact. One view of the home page reached
+ * the proxy eleven times: the document, then ten same-origin fetches as Next
+ * prefetched every link in the nav and the hero. All ten were recorded as
+ * visits, and `INTERNAL` counts as a person, so one person reading one page
+ * inflated the only number on the page that matters by a factor of ten.
+ *
+ * What does NOT work, both checked rather than assumed:
+ *
+ *   - `RSC` / `Next-Router-Prefetch` headers. Next 16 sends these prefetches
+ *     with a `?_rsc=` query parameter and no such header, so a filter on them
+ *     matches nothing at all.
+ *   - The `_rsc` parameter itself. Next strips it before the proxy runs;
+ *     `nextUrl.searchParams.has("_rsc")` is false on every one of them.
+ *
+ * `Sec-Fetch-Dest` is set by the browser, cannot be spoofed by page script,
+ * and separates the three populations cleanly:
+ *
+ *   absent      a non-browser client — every crawler we exist to count, plus
+ *               curl and API tools. Kept: this is the whole point of the log.
+ *   "document"  a real navigation, the thing a person would call a page view.
+ *   anything    a subresource or an RSC fetch. Dropped.
+ *   else
+ *
+ * The cost, and it is a real one: a click on an in-site link is an RSC fetch
+ * carrying exactly the same headers as a prefetch (`empty`/`cors`/
+ * `same-origin`), so the two cannot be told apart and both are dropped. The
+ * log therefore counts arrivals, not onward browsing, and `INTERNAL` now only
+ * appears on a full reload. That is the right trade for the question this
+ * exists to answer — which assistants read the site, and whether that becomes
+ * visits — since a crawler read and an inbound visit are both documents.
+ * Anyone wanting in-site journeys needs a different instrument.
+ *
+ * Absent is deliberately treated as a page: a browser too old to send the
+ * header over-counts by a little, which is far better than silently dropping
+ * a crawler.
+ */
+export function isPageRequest(secFetchDest: string | null): boolean {
+  if (!secFetchDest) return true;
+  return secFetchDest.trim().toLowerCase() === "document";
+}
+
 /** Human-readable labels for the admin page. */
 export const CHANNEL_LABELS: Record<RequestChannel, string> = {
   ["AI_CRAWLER"]: "AI crawler",

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   classifyRequest,
   isLoggablePath,
+  isPageRequest,
   normalizePath,
   referrerHost,
 } from "./request-log";
@@ -152,6 +153,36 @@ describe("people", () => {
     expect(classify(BROWSER, "https://notchatgpt.com/").channel).toBe(
       "REFERRAL",
     );
+  });
+});
+
+describe("isPageRequest", () => {
+  it("keeps a request with no Sec-Fetch-Dest at all", () => {
+    // Every crawler the log exists to count. Sec-Fetch-* headers are added by
+    // browsers; GPTBot, ClaudeBot and curl send none, so absent must mean
+    // "count it". Dropping these would empty the AI numbers entirely.
+    expect(isPageRequest(null)).toBe(true);
+    expect(isPageRequest("")).toBe(true);
+  });
+
+  it("keeps a real navigation", () => {
+    expect(isPageRequest("document")).toBe(true);
+    expect(isPageRequest("Document")).toBe(true);
+    expect(isPageRequest(" document ")).toBe(true);
+  });
+
+  it("drops the RSC fetches Next makes behind a page", () => {
+    // Measured 2026-12-01 against a production build: one view of the home
+    // page reached the proxy eleven times — the document plus ten
+    // same-origin prefetches of every link in the nav and hero, each of
+    // which was being counted as a human visit.
+    expect(isPageRequest("empty")).toBe(false);
+  });
+
+  it("drops subresources", () => {
+    for (const dest of ["image", "script", "style", "font", "iframe", "video"]) {
+      expect(isPageRequest(dest), dest).toBe(false);
+    }
   });
 });
 

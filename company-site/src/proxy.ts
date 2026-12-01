@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import {
   classifyRequest,
   isLoggablePath,
+  isPageRequest,
   normalizePath,
   referrerHost,
 } from "@/lib/request-log";
@@ -43,7 +44,10 @@ export function proxy(request: NextRequest): NextResponse {
     // pages a stranger could read: no /admin, /account, /auth, /cart or
     // /checkout. That is what removes the personal-data question outright
     // rather than mitigating it.
-    if (isLoggablePath(path)) {
+    // A page someone asked for, not data fetched behind one. Without this,
+    // a single home-page view recorded eleven rows: the page, then ten
+    // same-origin RSC fetches as Next prefetched every link in the nav.
+    if (isLoggablePath(path) && isPageRequest(request.headers.get("sec-fetch-dest"))) {
       const userAgent = request.headers.get("user-agent");
       const referrer = request.headers.get("referer");
       const host = request.headers.get("host");
