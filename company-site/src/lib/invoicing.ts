@@ -4,6 +4,11 @@ import { getStripe } from "@/lib/stripe";
 import { normalizeEmail } from "@/lib/identity";
 import { flattenOrderLines, orderLineInclude } from "@/lib/order-lines";
 import { SHIPPING_PENDING_QUOTE } from "@/lib/order-status";
+import {
+  CA_SALES_TAX_PERCENT,
+  CA_TAX_RATE_NAME,
+  isCaliforniaSale,
+} from "@/lib/sales-tax";
 
 /**
  * Billing an order on terms rather than taking a card.
@@ -30,40 +35,9 @@ const PO_FIELD_NAME = "Purchase order";
 /** Stripe's tax code for delivery charges. */
 export const SHIPPING_TAX_CODE = "txcd_92010001";
 
-/**
- * Sales tax rate applied to California orders, as a percentage.
- *
- * This is the rate at the BioGrammatics business location, NOT at the
- * customer's. California sources the district portion of sales tax to the
- * seller's location for a retailer not engaged in business in the buyer's
- * district, so a low-volume in-state seller collects and reports its own
- * location's rate on every California sale.
- *
- * That is why Stripe Tax is not used for the calculation. Stripe sources
- * US sales tax to the destination, which for a San Marcos delivery added a
- * district percentage point this business is not required to collect and
- * would have to remit to a district it does not report to. Over-collecting is
- * a worse error than under-collecting: the money belongs to the customer.
- *
- * CHANGE THIS when the rate at the business location changes, or when the
- * business becomes engaged in business in other districts — at which point
- * destination sourcing applies and Stripe Tax becomes the right tool again.
- * Last confirmed 2026-12-01.
- */
-export const CA_SALES_TAX_PERCENT = 7.75;
-
-/** Display name on the invoice, and how the rate object is found again. */
-const CA_TAX_RATE_NAME = "CA Sales Tax";
-
-/**
- * Whether a destination is a California sale.
- *
- * Out-of-state orders are untaxed because there is no nexus to create an
- * obligation, not because the rate happens to be zero.
- */
-export function isCaliforniaSale(address: StripeAddress | null): boolean {
-  return address?.country === "US" && address?.state === "CA";
-}
+// Re-exported so callers that already import tax rules from here keep
+// working; the definitions live in lib/sales-tax so the browser can use them.
+export { CA_SALES_TAX_PERCENT, isCaliforniaSale } from "@/lib/sales-tax";
 
 /** Cached per process: tax rate objects are immutable, so this never staless. */
 let caTaxRateId: string | null = null;
@@ -71,11 +45,14 @@ let caTaxRateId: string | null = null;
 /**
  * The Stripe TaxRate for California, created once and reused.
  *
+ * Shared by the invoice path and card checkout so both charge one rate
+ * object, and a change to CA_SALES_TAX_PERCENT moves them together.
+ *
  * Stripe tax rates are immutable, so changing CA_SALES_TAX_PERCENT creates a
  * new object rather than editing the old one — which is correct, because
  * invoices already issued must keep the rate they were charged at.
  */
-async function californiaTaxRate(stripe: Stripe): Promise<string> {
+export async function californiaTaxRate(stripe: Stripe): Promise<string> {
   if (caTaxRateId) return caTaxRateId;
 
   const existing = await stripe.taxRates.list({ active: true, limit: 100 });

@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useCallback } from "react";
 import { useSession } from "next-auth/react";
+import { CA_SALES_TAX_PERCENT, salesTaxCents } from "@/lib/sales-tax";
 import Link from "next/link";
 import { useCart } from "@/app/components/cart/cart-context";
 
@@ -146,7 +147,16 @@ export default function CheckoutPage() {
   const shippingCostCents = selectedRate
     ? Math.round(selectedRate.totalCost * 100)
     : 0;
-  const grandTotal = total + shippingCostCents;
+  // Shown so the customer sees the real amount before committing. Display
+  // only — checkout recomputes it server-side from the submitted address, the
+  // same way it recomputes shipping, so nothing here decides what is charged.
+  // Goods only: California does not tax separately stated delivery.
+  const taxCents = salesTaxCents(total, {
+    country: address.country,
+    state: address.state,
+  });
+
+  const grandTotal = total + shippingCostCents + taxCents;
 
   const handleChange = (
     e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>
@@ -605,6 +615,22 @@ export default function CheckoutPage() {
                         </span>
                       )}
                     </div>
+                    {/* Only when charged: a "$0.00 tax" row on an out-of-state
+                        order raises a question with no interesting answer. */}
+                    {taxCents > 0 && (
+                      <div className="flex justify-between">
+                        <span className="text-gray-600">
+                          CA sales tax
+                          <span className="text-gray-400 text-xs">
+                            {" "}
+                            ({CA_SALES_TAX_PERCENT}%)
+                          </span>
+                        </span>
+                        <span className="text-gray-800">
+                          {formatPrice(taxCents)}
+                        </span>
+                      </div>
+                    )}
                   </div>
                   <div className="border-t border-gray-200 pt-4 mt-4 mb-6">
                     <div className="flex justify-between font-semibold text-lg">

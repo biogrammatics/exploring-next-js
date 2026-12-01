@@ -6,7 +6,8 @@ import { getQuotedRates, type ShippingRate } from "@/lib/shipstation";
 import { SHIPPING_PENDING_QUOTE } from "@/lib/order-status";
 import { isStrainPurchasable, isVectorPurchasable } from "@/lib/visibility";
 import { isValidEmail, normalizeEmail } from "@/lib/identity";
-import { issueInvoiceForOrder } from "@/lib/invoicing";
+import { californiaTaxRate, issueInvoiceForOrder } from "@/lib/invoicing";
+import { salesTaxCents } from "@/lib/sales-tax";
 import { notifyInvoiceRequested } from "@/lib/invoice-notification";
 import { sendOrderConfirmation } from "@/lib/order-notification";
 
@@ -120,6 +121,7 @@ export async function POST(request: NextRequest) {
         unit_amount: number;
       };
       quantity: number;
+      tax_rates?: string[];
     };
 
     const lineItems: StripeLineItem[] = [];
@@ -351,7 +353,16 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const totalAmount = subtotal + shippingCostCents;
+    // Sales tax on the goods only. California does not tax separately stated
+    // delivery, so shippingCostCents is excluded. Computed server-side from
+    // the submitted destination, exactly like the shipping price — the
+    // browser shows the same figure but has no say in what is charged.
+    const taxAmount = salesTaxCents(subtotal, {
+      country: shipping.country,
+      state: shipping.state,
+    });
+
+    const totalAmount = subtotal + shippingCostCents + taxAmount;
 
     // Create pending order
     const order = await prisma.order.create({
@@ -365,6 +376,7 @@ export async function POST(request: NextRequest) {
         billingContactEmail: invoiceEmail,
         subtotal,
         shippingCost: shippingCostCents,
+        taxAmount,
         total: totalAmount,
         shippingName: shipping.name,
         shippingPhone: shipping.phone,
@@ -441,7 +453,20 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    // Create Stripe checkout session
+    // Create Stripe checkout session.
+    //
+    // Tax goes on the line items as an explicit rate, NOT via automatic_tax:
+    // Stripe sources US sales tax to the destination, and this business
+    // collects at its own location rate. The shipping line is appended last
+    // and deliberately left untaxed.
+    if (taxAmount > 0) {
+      const taxRateId = await californiaTaxRate(stripe);
+      for (const item of lineItems) {
+        const isShipping = item.price_data.product_data.name.startsWith("Shipping:");
+        if (!isShipping) item.tax_rates = [taxRateId];
+      }
+    }
+
     const stripeSession = await stripe.checkout.sessions.create({
       payment_method_types: ["card"],
       line_items: lineItems,

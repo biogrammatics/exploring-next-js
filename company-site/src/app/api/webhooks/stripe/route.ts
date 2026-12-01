@@ -84,6 +84,13 @@ async function handlePaidSession(
   // Conditional transition: only a still-PENDING order becomes PAID. This keeps
   // a replayed or out-of-order event from resurrecting an order that was already
   // cancelled, refunded, or advanced past PAID.
+  // Reconcile the money from what Stripe actually charged. The order row was
+  // written with our own tax calculation; Stripe applies the same rate but
+  // rounds independently, and the charge is what the customer's statement
+  // will show, so the charge wins.
+  const chargedTax = session.total_details?.amount_tax;
+  const chargedTotal = session.amount_total;
+
   const { count } = await tx.order.updateMany({
     where: { id: orderId, status: "PENDING" },
     data: {
@@ -92,6 +99,8 @@ async function handlePaidSession(
       ...(customerEmail && { customerEmail }),
       ...(userId && { userId }),
       ...(paymentIntentId && { stripePaymentIntentId: paymentIntentId }),
+      ...(typeof chargedTax === "number" && { taxAmount: chargedTax }),
+      ...(typeof chargedTotal === "number" && { total: chargedTotal }),
     },
   });
 

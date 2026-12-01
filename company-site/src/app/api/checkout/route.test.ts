@@ -16,7 +16,10 @@ vi.mock("@/lib/stripe", () => ({
 }));
 vi.mock("@/lib/auth", () => ({ auth: vi.fn() }));
 vi.mock("@/lib/shipstation", () => ({ getQuotedRates: vi.fn() }));
-vi.mock("@/lib/invoicing", () => ({ issueInvoiceForOrder: vi.fn() }));
+vi.mock("@/lib/invoicing", () => ({
+  issueInvoiceForOrder: vi.fn(),
+  californiaTaxRate: vi.fn(),
+}));
 vi.mock("@/lib/invoice-notification", () => ({ notifyInvoiceRequested: vi.fn() }));
 
 import { POST } from "./route";
@@ -24,7 +27,8 @@ import { prisma } from "@/lib/db";
 import { stripe } from "@/lib/stripe";
 import { auth } from "@/lib/auth";
 import { getQuotedRates } from "@/lib/shipstation";
-import { issueInvoiceForOrder } from "@/lib/invoicing";
+import { californiaTaxRate, issueInvoiceForOrder } from "@/lib/invoicing";
+import { CA_SALES_TAX_PERCENT } from "@/lib/sales-tax";
 import { notifyInvoiceRequested } from "@/lib/invoice-notification";
 import { userSession } from "@/test/session-fixtures";
 import { SHIPPING_PENDING_QUOTE } from "@/lib/order-status";
@@ -59,6 +63,7 @@ type OrderData = {
   customerEmail: string;
   billingContactEmail?: string | null;
   status?: string;
+  taxAmount?: number;
   subtotal: number;
   total: number;
   shippingCost: number;
@@ -105,6 +110,7 @@ beforeEach(() => {
     dueAt: new Date("2027-01-01"),
   } as never);
   vi.mocked(notifyInvoiceRequested).mockResolvedValue({ notified: true } as never);
+  vi.mocked(californiaTaxRate).mockResolvedValue("txr_test_ca" as never);
   vi.mocked(prisma.order.update).mockResolvedValue({} as never);
   vi.mocked(stripe.checkout.sessions.create).mockResolvedValue({
     id: "cs_test_123",
@@ -203,7 +209,11 @@ describe("checkout: server-side shipping recompute (finding #1)", () => {
     expect(res.status).toBe(200);
     const data = lastOrderData();
     expect(data.shippingCost).toBe(3000); // 30 USD -> 3000 cents, NOT 1
-    expect(data.total).toBe(5000 + 3000);
+    // The fixture ships to Carlsbad CA, so tax applies — on the goods only,
+    // never on the shipping.
+    const tax = Math.round(5000 * (CA_SALES_TAX_PERCENT / 100));
+    expect(data.taxAmount).toBe(tax);
+    expect(data.total).toBe(5000 + 3000 + tax);
     expect(data.shippingMethod).toBe("FedEx Ground");
 
     // Stripe is also charged the recomputed shipping amount.
@@ -283,7 +293,8 @@ describe("checkout: server-side shipping recompute (finding #1)", () => {
     const data = lastOrderData();
     expect(data.shippingMethod).toBe(SHIPPING_PENDING_QUOTE);
     expect(data.shippingCost).toBe(0);
-    expect(data.total).toBe(5000);
+    const tax = Math.round(5000 * (CA_SALES_TAX_PERCENT / 100));
+    expect(data.total).toBe(5000 + tax);
     expect(lastStripeArgs().metadata.shippingPending).toBe("true");
     // No bogus $0 shipping line on the Stripe session.
     expect(
@@ -513,5 +524,56 @@ describe("checkout: the card path is unchanged", () => {
     await POST(makeRequest({ ...cardBody, paymentMethod: "card" }));
     expect(stripe.checkout.sessions.create).toHaveBeenCalled();
     expect(prisma.user.findUnique).not.toHaveBeenCalled();
+  });
+});
+
+describe("checkout: sales tax on the card path", () => {
+  const item = { productId: "vec_1", productType: "vector", quantity: 1 };
+
+  it("taxes a California order at the seller's rate", async () => {
+    await POST(makeRequest({ shipping, items: [item], shippingRate: groundRate }));
+    expect(lastOrderData().taxAmount).toBe(
+      Math.round(5000 * (CA_SALES_TAX_PERCENT / 100))
+    );
+  });
+
+  it("does not tax an out-of-state order", async () => {
+    await POST(
+      makeRequest({
+        shipping: { ...shipping, state: "MA", city: "Cambridge", zip: "02139" },
+        items: [item],
+        shippingRate: groundRate,
+      })
+    );
+    expect(lastOrderData().taxAmount).toBe(0);
+    expect(californiaTaxRate).not.toHaveBeenCalled();
+  });
+
+  it("puts the rate on the goods and never on the shipping line", async () => {
+    // California does not tax separately stated delivery.
+    await POST(makeRequest({ shipping, items: [item], shippingRate: groundRate }));
+    const lines = lastStripeArgs().line_items as Array<{
+      price_data: { product_data: { name: string } };
+      tax_rates?: string[];
+    }>;
+    const goods = lines.filter(
+      (l) => !l.price_data.product_data.name.startsWith("Shipping:")
+    );
+    const ship = lines.filter((l) =>
+      l.price_data.product_data.name.startsWith("Shipping:")
+    );
+    expect(goods.every((l) => l.tax_rates?.includes("txr_test_ca"))).toBe(true);
+    expect(ship.every((l) => l.tax_rates === undefined)).toBe(true);
+  });
+
+  it("asks Stripe for no automatic tax, which would source to the buyer", async () => {
+    await POST(makeRequest({ shipping, items: [item], shippingRate: groundRate }));
+    expect(lastStripeArgs()).not.toHaveProperty("automatic_tax");
+  });
+
+  it("includes tax in the order total", async () => {
+    await POST(makeRequest({ shipping, items: [item], shippingRate: groundRate }));
+    const d = lastOrderData();
+    expect(d.total).toBe(d.subtotal + d.shippingCost + (d.taxAmount ?? 0));
   });
 });
