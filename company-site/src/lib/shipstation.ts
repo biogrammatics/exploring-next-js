@@ -1,8 +1,22 @@
-// ShipStation V2 API client for shipping rate calculation
+// ShipStation V2 API client for shipping rate calculation.
 // Docs: https://docs.shipstation.com/openapi/rates
+//
+// Migrated from the V1 API (ssapi.shipstation.com, Basic auth) which
+// ShipStation has deprecated and will remove. V2 differs in three ways that
+// matter here: the key goes in an `api-key` header rather than Basic auth,
+// carriers are addressed by account-specific ids rather than a code string,
+// and rates come back as nested money objects instead of flat numbers.
+//
+// The exported contract is deliberately unchanged. `getQuotedRates` is the
+// single source of truth for shipping prices — the browser quote endpoint and
+// checkout both call it, so the price shown is the price charged and cannot be
+// altered client-side. Nothing downstream knows which API is underneath.
 
 const SHIPSTATION_API_KEY = process.env.SHIPSTATION_API_KEY || "";
-const SHIPSTATION_BASE_URL = "https://ssapi.shipstation.com";
+const SHIPSTATION_BASE_URL = "https://api.shipstation.com/v2";
+
+/** Rates are quoted for this carrier only, as they were under V1. */
+const CARRIER_CODE = "fedex";
 
 // BioGrammatics ship-from address (Carlsbad, CA)
 export const SHIP_FROM = {
@@ -15,7 +29,7 @@ export const SHIP_FROM = {
 // Default package for vectors: FedEx envelope
 const DEFAULT_WEIGHT = {
   value: 8, // ounces - typical vector shipment
-  units: "ounces" as const,
+  unit: "ounce" as const,
 };
 
 export interface ShippingRate {
@@ -35,9 +49,86 @@ export interface ShippingDestination {
   residential?: boolean;
 }
 
+interface Money {
+  amount?: number;
+  currency?: string;
+}
+
+interface V2Rate {
+  carrier_id?: string;
+  carrier_code?: string;
+  service_code?: string;
+  service_type?: string;
+  shipping_amount?: Money;
+  other_amount?: Money;
+  insurance_amount?: Money;
+  confirmation_amount?: Money;
+}
+
+function authHeaders(): Record<string, string> {
+  return {
+    "api-key": SHIPSTATION_API_KEY,
+    "Content-Type": "application/json",
+  };
+}
+
 /**
- * Get shipping rates from ShipStation V1 API for a given destination.
- * Uses FedEx carrier with standard envelope package.
+ * Carrier ids are per-account (`se-923520`), so they cannot be hard-coded and
+ * have to be looked up. They effectively never change, so the result is cached
+ * for the process rather than fetched on every quote — a checkout that already
+ * waits on a rate call should not wait on two.
+ */
+let carrierIdCache: { ids: string[]; at: number } | null = null;
+const CARRIER_CACHE_TTL_MS = 60 * 60 * 1000;
+
+/** Drops the cached carrier ids. Exported for tests. */
+export function resetCarrierCache(): void {
+  carrierIdCache = null;
+}
+
+async function carrierIds(): Promise<string[]> {
+  const fresh =
+    carrierIdCache && Date.now() - carrierIdCache.at < CARRIER_CACHE_TTL_MS;
+  if (fresh && carrierIdCache) return carrierIdCache.ids;
+
+  const response = await fetch(`${SHIPSTATION_BASE_URL}/carriers`, {
+    method: "GET",
+    headers: authHeaders(),
+  });
+
+  if (!response.ok) {
+    const body = await response.text();
+    console.error("ShipStation carriers error:", response.status, body);
+    throw new Error(`ShipStation carriers error: ${response.status}`);
+  }
+
+  const data = (await response.json()) as { carriers?: V2Rate[] };
+  const ids = (data.carriers ?? [])
+    .filter((c) => c.carrier_code === CARRIER_CODE)
+    .map((c) => c.carrier_id)
+    .filter((id): id is string => !!id);
+
+  if (ids.length === 0) {
+    throw new Error(
+      `No ${CARRIER_CODE} carrier is connected to this ShipStation account.`
+    );
+  }
+
+  carrierIdCache = { ids, at: Date.now() };
+  return ids;
+}
+
+/** Today, UTC, as YYYY-MM-DD — the date rates are quoted for. */
+function shipDate(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function dollars(money: Money | undefined): number {
+  return typeof money?.amount === "number" ? money.amount : 0;
+}
+
+/**
+ * Get shipping rates from the ShipStation V2 API for a given destination.
  */
 export async function getShippingRates(
   destination: ShippingDestination
@@ -46,32 +137,26 @@ export async function getShippingRates(
     throw new Error("SHIPSTATION_API_KEY is not configured");
   }
 
-  // ShipStation V1 API requires one request per carrier
-  // We default to FedEx for all shipments
-  const carrierCode = destination.country === "US" ? "fedex" : "fedex";
+  const ids = await carrierIds();
 
   const requestBody = {
-    carrierCode,
-    fromPostalCode: SHIP_FROM.postalCode,
-    toCountry: destination.country,
-    toPostalCode: destination.postalCode,
-    toState: destination.state || "",
-    toCity: destination.city || "",
+    carrier_ids: ids,
+    from_country_code: SHIP_FROM.country,
+    from_postal_code: SHIP_FROM.postalCode,
+    from_city_locality: SHIP_FROM.city,
+    from_state_province: SHIP_FROM.state,
+    to_country_code: destination.country,
+    to_postal_code: destination.postalCode,
+    to_city_locality: destination.city || undefined,
+    to_state_province: destination.state || undefined,
     weight: DEFAULT_WEIGHT,
-    confirmation: "none",
-    residential: destination.residential ?? false,
+    ship_date: shipDate(),
+    address_residential_indicator: destination.residential ? "yes" : "no",
   };
 
-  // ShipStation V1 uses Basic Auth: base64(apiKey:apiSecret)
-  // The API key format is "key:secret" - we encode the whole thing
-  const authHeader = `Basic ${Buffer.from(SHIPSTATION_API_KEY).toString("base64")}`;
-
-  const response = await fetch(`${SHIPSTATION_BASE_URL}/shipments/getrates`, {
+  const response = await fetch(`${SHIPSTATION_BASE_URL}/rates/estimate`, {
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: authHeader,
-    },
+    headers: authHeaders(),
     body: JSON.stringify(requestBody),
   });
 
@@ -81,19 +166,31 @@ export async function getShippingRates(
     throw new Error(`ShipStation API error: ${response.status}`);
   }
 
-  const rates = await response.json();
+  const rates = (await response.json()) as V2Rate[];
+  if (!Array.isArray(rates)) return [];
 
-  // Map and sort rates by total cost
-  const mappedRates: ShippingRate[] = rates.map(
-    (rate: { serviceName: string; serviceCode: string; shipmentCost: number; otherCost: number }) => ({
-      serviceName: rate.serviceName,
-      serviceCode: rate.serviceCode,
-      carrierCode,
-      shipmentCost: rate.shipmentCost,
-      otherCost: rate.otherCost,
-      totalCost: rate.shipmentCost + rate.otherCost,
-    })
-  );
+  const mappedRates: ShippingRate[] = rates
+    .filter((rate) => !!rate.service_code)
+    .map((rate) => {
+      // Every surcharge the carrier quotes, not just `other_amount`.
+      // Insurance and signature confirmation are separate fields in V2 and are
+      // usually zero, but omitting them would quietly under-charge the
+      // customer on any shipment where they are not.
+      const otherCost =
+        dollars(rate.other_amount) +
+        dollars(rate.insurance_amount) +
+        dollars(rate.confirmation_amount);
+      const shipmentCost = dollars(rate.shipping_amount);
+
+      return {
+        serviceName: rate.service_type || rate.service_code || "Shipping",
+        serviceCode: rate.service_code as string,
+        carrierCode: rate.carrier_code || CARRIER_CODE,
+        shipmentCost,
+        otherCost,
+        totalCost: shipmentCost + otherCost,
+      };
+    });
 
   // Sort cheapest to most expensive
   return mappedRates.sort((a, b) => a.totalCost - b.totalCost);
@@ -118,6 +215,9 @@ export async function getQuotedRates(
 /**
  * Filter rates to only include commonly used FedEx services.
  * Removes obscure or business-specific services.
+ *
+ * V2 returns the same `service_code` values V1 did, so this list carried over
+ * unchanged across the migration.
  */
 export function filterCommonRates(rates: ShippingRate[]): ShippingRate[] {
   const commonServices = [
