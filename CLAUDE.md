@@ -101,6 +101,19 @@ do not re-implement.
   `SESSION_AUTH_VERSION`. Set `NEXT_PUBLIC_CONSENT_PREVIEW=1` in a local
   `.env.local` to exercise the banner without a real analytics property; never
   in production.
+- **Traffic log — `src/lib/request-log.ts` (+ `-writer.ts`, `src/proxy.ts`).**
+  Server-side, cookie-free record of who asks for public pages, built to answer
+  "which AI assistants read this site, and does that become visits" — a
+  question browser analytics cannot answer, since crawlers run no JavaScript.
+  `classifyRequest` is the judgment and is pure; the writer is plumbing.
+  Two orderings in it are load-bearing and tested: AI crawlers before search
+  crawlers (`applebot` ⊂ `Applebot-Extended`), AI referrers before search
+  referrers (`gemini.google.com` is a Google host). Only paths outside
+  `PRIVATE_PATH_PREFIXES` are logged and only the referrer's host is stored —
+  no IPs, no identifiers — which is why it needs no consent. Raw rows are
+  pruned to `REQUEST_LOG_RETENTION_DAYS`; `DailyTraffic` is the permanent
+  record and is incremented in the same flush, so there is no cron. Writes are
+  buffered in memory, the same single-instance assumption as `rate-limit.ts`.
 - **Order status writes** go through a conditional update on the expected
   current status (`updateMany({ where: { id, status: current } })`) and only
   targets listed in `ADMIN_ORDER_TRANSITIONS`; payment-derived states are

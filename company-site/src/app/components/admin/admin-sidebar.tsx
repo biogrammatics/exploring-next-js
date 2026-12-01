@@ -17,6 +17,7 @@ export function AdminSidebar({ isSuperAdmin }: AdminSidebarProps) {
     { href: "/admin/orders", label: "Orders" },
     { href: "/admin/quotes", label: "Design requests" },
     { href: "/admin/users", label: "Users" },
+    { href: "/admin/traffic", label: "Traffic" },
     { href: "/admin/twist-test", label: "Twist API" },
     { href: "/admin/twilio-test", label: "Twilio SMS" },
   ];

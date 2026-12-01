@@ -1,0 +1,222 @@
+import { describe, expect, it } from "vitest";
+import {
+  classifyRequest,
+  isLoggablePath,
+  normalizePath,
+  referrerHost,
+} from "./request-log";
+
+const BROWSER =
+  "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
+
+function classify(userAgent: string | null, referrer: string | null = null) {
+  return classifyRequest({ userAgent, referrer, host: "biogrammatics.com" });
+}
+
+describe("AI crawlers", () => {
+  it.each([
+    ["Mozilla/5.0 AppleWebKit/537.36 (compatible; GPTBot/1.2; +https://openai.com/gptbot)", "GPTBot"],
+    ["Mozilla/5.0 (compatible; ClaudeBot/1.0; +claudebot@anthropic.com)", "ClaudeBot"],
+    ["Mozilla/5.0 (compatible; PerplexityBot/1.0; +perplexity.ai/perplexitybot)", "PerplexityBot"],
+    ["Mozilla/5.0 (compatible; OAI-SearchBot/1.0; +openai.com/searchbot)", "OAI-SearchBot"],
+    ["Mozilla/5.0 (compatible; Bytespider; spider-feedback@bytedance.com)", "Bytespider"],
+  ])("identifies %s", (ua, expected) => {
+    expect(classify(ua)).toEqual({
+      channel: "AI_CRAWLER",
+      botName: expected,
+    });
+  });
+
+  it("does not mistake Applebot-Extended for the search crawler", () => {
+    // The ordering trap: "applebot" is a substring of "applebot-extended", so
+    // checking the search table first silently files Apple's AI crawler under
+    // search and the AI numbers quietly lose a source.
+    expect(classify("Mozilla/5.0 (compatible; Applebot-Extended/0.1)")).toEqual({
+      channel: "AI_CRAWLER",
+      botName: "Applebot-Extended",
+    });
+    expect(classify("Mozilla/5.0 (compatible; Applebot/0.1; +apple.com/go/applebot)")).toEqual({
+      channel: "SEARCH_CRAWLER",
+      botName: "Applebot",
+    });
+  });
+
+  it("keeps Google-Extended out of the search bucket", () => {
+    expect(classify("Mozilla/5.0 (compatible; Google-Extended/1.0)").channel).toBe(
+      "AI_CRAWLER",
+    );
+    expect(classify("Mozilla/5.0 (compatible; Googlebot/2.1)").channel).toBe(
+      "SEARCH_CRAWLER",
+    );
+  });
+
+  it("prefers a named crawler over the generic bot tokens", () => {
+    // Every UA above contains "bot". If the generic list were consulted first,
+    // the whole AI table would be dead code.
+    expect(classify("Mozilla/5.0 (compatible; ClaudeBot/1.0)").botName).toBe("ClaudeBot");
+  });
+});
+
+describe("other automated traffic", () => {
+  it.each(["curl/8.4.0", "python-requests/2.32.3", "Wget/1.21", "SemrushBot/7~bl", "UptimeRobot/2.0"])(
+    "treats %s as automated",
+    (ua) => {
+      expect(classify(ua).channel).toBe("OTHER_BOT");
+    },
+  );
+
+  it("treats a missing user-agent as automated, not as a visitor", () => {
+    // Browsers always send one. Counting these as people would inflate the
+    // only numbers anyone cares about.
+    expect(classify(null).channel).toBe("OTHER_BOT");
+    expect(classify("").channel).toBe("OTHER_BOT");
+    expect(classify("   ").channel).toBe("OTHER_BOT");
+  });
+});
+
+describe("people", () => {
+  it("files a browser with no referrer as direct", () => {
+    expect(classify(BROWSER)).toEqual({
+      channel: "DIRECT",
+      botName: null,
+    });
+  });
+
+  it.each([
+    "https://chatgpt.com/",
+    "https://www.perplexity.ai/search?q=pichia",
+    "https://claude.ai/chat/abc",
+    "https://copilot.microsoft.com/",
+    "https://gemini.google.com/app",
+  ])("recognises %s as an AI referral", (referrer) => {
+    expect(classify(BROWSER, referrer).channel).toBe("AI_REFERRAL");
+  });
+
+  it("does not let gemini.google.com fall through to search", () => {
+    // The second ordering trap: Gemini and Bard are Google hosts, so a
+    // search-first order files every Gemini referral under search — losing
+    // exactly the signal this table exists to capture.
+    expect(classify(BROWSER, "https://gemini.google.com/app").channel).toBe(
+      "AI_REFERRAL",
+    );
+    expect(classify(BROWSER, "https://www.google.com/search?q=pichia").channel).toBe(
+      "SEARCH_REFERRAL",
+    );
+  });
+
+  it.each([
+    "https://www.google.co.uk/search?q=x",
+    "https://duckduckgo.com/?q=x",
+    "https://search.yahoo.com/search",
+  ])("recognises %s as search", (referrer) => {
+    expect(classify(BROWSER, referrer).channel).toBe("SEARCH_REFERRAL");
+  });
+
+  it("recognises same-site navigation when the host carries a port", () => {
+    // Found by running real traffic through the dev server: the Host header
+    // is "localhost:3000" but URL.hostname is "localhost", so every same-site
+    // navigation was being counted as an inbound REFERRAL. It would never
+    // have shown up in production, where the port is implicit.
+    expect(
+      classifyRequest({
+        userAgent: BROWSER,
+        referrer: "http://localhost:3000/vectors",
+        host: "localhost:3000",
+      }).channel,
+    ).toBe("INTERNAL");
+
+    expect(
+      classifyRequest({
+        userAgent: BROWSER,
+        referrer: "http://[::1]:3000/vectors",
+        host: "[::1]:3000",
+      }).channel,
+    ).toBe("INTERNAL");
+  });
+
+  it("separates same-site navigation from inbound traffic", () => {
+    expect(classify(BROWSER, "https://biogrammatics.com/vectors").channel).toBe(
+      "INTERNAL",
+    );
+    expect(classify(BROWSER, "https://example.org/links").channel).toBe(
+      "REFERRAL",
+    );
+  });
+
+  it("matches referrer subdomains but not lookalike domains", () => {
+    expect(classify(BROWSER, "https://chat.openai.com/c/1").channel).toBe(
+      "AI_REFERRAL",
+    );
+    // Suffix matching has to be anchored on a dot, or "notchatgpt.com" and
+    // "chatgpt.com.evil.test" both read as AI referrals.
+    expect(classify(BROWSER, "https://notchatgpt.com/").channel).toBe(
+      "REFERRAL",
+    );
+  });
+});
+
+describe("referrerHost", () => {
+  it("keeps only the host, never the query string", () => {
+    // The privacy guarantee: a referrer URL can carry anything, including the
+    // search terms or an id. Only the host is ever stored.
+    expect(referrerHost("https://www.perplexity.ai/search?q=secret+thing")).toBe(
+      "www.perplexity.ai",
+    );
+  });
+
+  it("treats a malformed referrer as absent rather than throwing", () => {
+    // Attacker-controlled header on the request path: it must not be able to
+    // raise an exception.
+    expect(referrerHost("not a url")).toBeNull();
+    expect(referrerHost("")).toBeNull();
+    expect(referrerHost(null)).toBeNull();
+  });
+});
+
+describe("path handling", () => {
+  it("excludes everything behind a login or a transaction", () => {
+    for (const path of [
+      "/admin",
+      "/admin/orders",
+      "/account/orders",
+      "/api/checkout",
+      "/auth/signin",
+      "/cart",
+      "/checkout/success",
+    ]) {
+      expect(isLoggablePath(path), path).toBe(false);
+    }
+  });
+
+  it("logs the public catalogue and content", () => {
+    for (const path of [
+      "/",
+      "/vectors",
+      "/vectors/pgab1",
+      "/strains",
+      "/pichia-protein-expression-services",
+      "/privacy",
+    ]) {
+      expect(isLoggablePath(path), path).toBe(true);
+    }
+  });
+
+  it("does not let a prefix match swallow a sibling path", () => {
+    // "/accounts-payable" starts with "/account" as a string but is not under
+    // it as a path.
+    expect(isLoggablePath("/accounts-payable")).toBe(true);
+    expect(isLoggablePath("/authors")).toBe(true);
+  });
+
+  it("collapses trailing slashes so one page is one row", () => {
+    expect(normalizePath("/vectors/")).toBe("/vectors");
+    expect(normalizePath("/vectors")).toBe("/vectors");
+    expect(normalizePath("/")).toBe("/");
+    expect(normalizePath("")).toBe("/");
+  });
+
+  it("drops any query string before storage", () => {
+    expect(normalizePath("/vectors?utm_source=x&gclid=y")).toBe("/vectors");
+    expect(normalizePath("/vectors#frag")).toBe("/vectors");
+  });
+});

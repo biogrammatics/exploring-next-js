@@ -1,0 +1,279 @@
+import type { RequestChannel } from "@/generated/prisma/client";
+import { PRIVATE_PATH_PREFIXES } from "@/lib/site";
+
+/**
+ * Classifying a request into a traffic channel.
+ *
+ * Pure, and separate from the writer, because this is the part with judgment
+ * in it — the part worth testing and worth arguing about. The writer is
+ * plumbing.
+ *
+ * Two ordering rules below are load-bearing rather than stylistic, and both
+ * are easy to break by tidying the lists:
+ *
+ *   - AI crawlers are matched before search crawlers, because "applebot" is a
+ *     substring of "Applebot-Extended". Reverse them and Apple's AI crawler is
+ *     silently counted as a search crawler.
+ *   - AI referrers are matched before search referrers, because
+ *     gemini.google.com and bard.google.com are Google hosts. Reverse them and
+ *     every Gemini referral is filed under search.
+ */
+
+export interface RequestFacts {
+  /** Raw User-Agent header, or null when absent. */
+  userAgent: string | null;
+  /** Raw Referer header, or null. Parsed here; only the host is ever kept. */
+  referrer: string | null;
+  /** The host this site was reached on, for same-origin detection. */
+  host: string | null;
+}
+
+export interface Classification {
+  channel: RequestChannel;
+  /** Canonical bot name, or null for human channels. */
+  botName: string | null;
+}
+
+/** Postgres column widths. Truncating here keeps the writer free of DB trivia. */
+export const MAX_USER_AGENT = 512;
+export const MAX_PATH = 512;
+export const MAX_REFERRER_HOST = 255;
+export const MAX_BOT_NAME = 64;
+
+/**
+ * How long raw rows are kept. The permanent record is DailyTraffic; this is
+ * the window for questions the rollup did not anticipate.
+ *
+ * 90 days rather than a fortnight because the measured headroom allows it: the
+ * Render database was provisioned at 5 GB with ~103 MB in use (2026-11-30), and
+ * 90 days at 200k public page requests a month is roughly 600k rows — about
+ * 150 MB, some 3% of the disk. A quarter also happens to be the shortest
+ * window that lets you compare like with like across a sales cycle.
+ */
+export const REQUEST_LOG_RETENTION_DAYS = 90;
+
+/**
+ * Tokens are matched lower-cased against the UA. The canonical name is what
+ * gets stored and shown, so renaming one re-labels history — prefer adding a
+ * new entry to editing an old one.
+ */
+const AI_CRAWLERS: ReadonlyArray<readonly [token: string, name: string]> = [
+  ["gptbot", "GPTBot"],
+  ["oai-searchbot", "OAI-SearchBot"],
+  ["chatgpt-user", "ChatGPT-User"],
+  ["claudebot", "ClaudeBot"],
+  ["claude-user", "Claude-User"],
+  ["claude-searchbot", "Claude-SearchBot"],
+  ["anthropic-ai", "anthropic-ai"],
+  ["perplexitybot", "PerplexityBot"],
+  ["perplexity-user", "Perplexity-User"],
+  ["applebot-extended", "Applebot-Extended"],
+  ["google-extended", "Google-Extended"],
+  ["bytespider", "Bytespider"],
+  ["ccbot", "CCBot"],
+  ["amazonbot", "Amazonbot"],
+  ["meta-externalagent", "Meta-ExternalAgent"],
+  ["meta-externalfetcher", "Meta-ExternalFetcher"],
+  ["cohere-ai", "cohere-ai"],
+  ["youbot", "YouBot"],
+  ["duckassistbot", "DuckAssistBot"],
+  ["mistralai-user", "MistralAI-User"],
+  ["diffbot", "Diffbot"],
+  ["timpibot", "TimpiBot"],
+];
+
+const SEARCH_CRAWLERS: ReadonlyArray<readonly [token: string, name: string]> = [
+  ["googlebot", "Googlebot"],
+  ["bingbot", "bingbot"],
+  ["duckduckbot", "DuckDuckBot"],
+  ["baiduspider", "Baiduspider"],
+  ["yandexbot", "YandexBot"],
+  ["applebot", "Applebot"],
+  ["slurp", "Slurp"],
+];
+
+/**
+ * Everything else automated. Deliberately last: these tokens are broad enough
+ * to swallow the named crawlers above if they were checked first.
+ */
+const GENERIC_BOT_TOKENS: readonly string[] = [
+  "bot",
+  "crawler",
+  "spider",
+  "scraper",
+  "curl/",
+  "wget",
+  "python-requests",
+  "python-httpx",
+  "go-http-client",
+  "java/",
+  "headlesschrome",
+  "monitor",
+  "uptime",
+  "pingdom",
+  "semrush",
+  "ahrefs",
+  "dotbot",
+  "mj12",
+];
+
+/** Hosts whose referrals mean "a person acted on an AI assistant's answer". */
+const AI_REFERRER_HOSTS: readonly string[] = [
+  "chatgpt.com",
+  "chat.openai.com",
+  "openai.com",
+  "perplexity.ai",
+  "claude.ai",
+  "copilot.microsoft.com",
+  "gemini.google.com",
+  "bard.google.com",
+  "meta.ai",
+  "you.com",
+  "poe.com",
+  "grok.com",
+  "x.ai",
+  "mistral.ai",
+  "deepseek.com",
+  "phind.com",
+  "t3.chat",
+];
+
+const SEARCH_REFERRER_HOSTS: readonly string[] = [
+  "google.",
+  "bing.com",
+  "duckduckgo.com",
+  "search.yahoo.com",
+  "baidu.com",
+  "yandex.",
+  "ecosia.org",
+  "startpage.com",
+  "search.brave.com",
+  "kagi.com",
+  "mojeek.com",
+];
+
+/**
+ * True when a path should never reach the log. Reuses the robots/sitemap
+ * definition of "not public" rather than restating it, so the log can only
+ * ever cover pages a stranger could read anyway — which is what removes the
+ * personal-data question rather than merely mitigating it.
+ */
+export function isLoggablePath(path: string): boolean {
+  if (!path.startsWith("/")) return false;
+  return !PRIVATE_PATH_PREFIXES.some(
+    (prefix) => path === prefix || path.startsWith(`${prefix}/`),
+  );
+}
+
+/** Trailing slashes collapsed so "/vectors" and "/vectors/" are one row. */
+export function normalizePath(path: string): string {
+  const withoutQuery = path.split("?")[0].split("#")[0];
+  const trimmed =
+    withoutQuery.length > 1 ? withoutQuery.replace(/\/+$/, "") : withoutQuery;
+  return (trimmed || "/").slice(0, MAX_PATH);
+}
+
+/**
+ * Host only, lower-cased. Referrers are attacker-controlled and routinely
+ * malformed, so a parse failure is "no referrer" rather than an exception on
+ * the request path.
+ */
+export function referrerHost(referrer: string | null): string | null {
+  if (!referrer) return null;
+  try {
+    const host = new URL(referrer).hostname.toLowerCase();
+    return host ? host.slice(0, MAX_REFERRER_HOST) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Strips the port from a Host header, leaving something directly comparable
+ * with `URL.hostname`.
+ *
+ * IPv6 literals are bracketed ("[::1]:3000"), so a naive split on ":" mangles
+ * them. The brackets are *kept*, because URL.hostname keeps them too — strip
+ * them and the comparison fails in the other direction.
+ */
+export function hostWithoutPort(host: string): string {
+  const lower = host.trim().toLowerCase();
+  if (lower.startsWith("[")) {
+    const close = lower.indexOf("]");
+    return close === -1 ? lower : lower.slice(0, close + 1);
+  }
+  const colon = lower.lastIndexOf(":");
+  return colon === -1 ? lower : lower.slice(0, colon);
+}
+
+function matchCrawler(
+  userAgent: string,
+  table: ReadonlyArray<readonly [string, string]>,
+): string | null {
+  for (const [token, name] of table) {
+    if (userAgent.includes(token)) return name;
+  }
+  return null;
+}
+
+export function classifyRequest(facts: RequestFacts): Classification {
+  const ua = facts.userAgent?.toLowerCase() ?? "";
+
+  // A request with no User-Agent at all is a script. Browsers always send one.
+  if (!ua.trim()) return { channel: "OTHER_BOT", botName: null };
+
+  const aiBot = matchCrawler(ua, AI_CRAWLERS);
+  if (aiBot) return { channel: "AI_CRAWLER", botName: aiBot };
+
+  const searchBot = matchCrawler(ua, SEARCH_CRAWLERS);
+  if (searchBot) {
+    return { channel: "SEARCH_CRAWLER", botName: searchBot };
+  }
+
+  if (GENERIC_BOT_TOKENS.some((token) => ua.includes(token))) {
+    return { channel: "OTHER_BOT", botName: null };
+  }
+
+  // Past here we are treating the request as a person with a browser.
+  const from = referrerHost(facts.referrer);
+  if (!from) return { channel: "DIRECT", botName: null };
+
+  // The Host header carries a port ("localhost:3000", "example.test:8443")
+  // where URL.hostname never does, so comparing them raw files every
+  // same-site navigation as an inbound REFERRAL. Invisible in production,
+  // where the port is implicit — which is exactly why it would have survived.
+  if (facts.host && from === hostWithoutPort(facts.host)) {
+    return { channel: "INTERNAL", botName: null };
+  }
+
+  if (AI_REFERRER_HOSTS.some((h) => from === h || from.endsWith(`.${h}`))) {
+    return { channel: "AI_REFERRAL", botName: null };
+  }
+
+  if (SEARCH_REFERRER_HOSTS.some((h) => from.includes(h))) {
+    return { channel: "SEARCH_REFERRAL", botName: null };
+  }
+
+  return { channel: "REFERRAL", botName: null };
+}
+
+/** Human-readable labels for the admin page. */
+export const CHANNEL_LABELS: Record<RequestChannel, string> = {
+  ["AI_CRAWLER"]: "AI crawler",
+  ["AI_REFERRAL"]: "From an AI assistant",
+  ["SEARCH_CRAWLER"]: "Search crawler",
+  ["SEARCH_REFERRAL"]: "From search",
+  ["OTHER_BOT"]: "Other automated",
+  ["REFERRAL"]: "From another site",
+  ["DIRECT"]: "Direct",
+  ["INTERNAL"]: "Within the site",
+};
+
+/** The channels that represent a person, for "real visits" totals. */
+export const HUMAN_CHANNELS: readonly RequestChannel[] = [
+  "AI_REFERRAL",
+  "SEARCH_REFERRAL",
+  "REFERRAL",
+  "DIRECT",
+  "INTERNAL",
+];

@@ -99,12 +99,12 @@ model Session {
   // Set when a team member signed in through an owner's AuthorizedEmail.
   // Such sessions act on the owner's data but never inherit the owner's
   // role and cannot change account identity (email, team membership).
-  isTeamLogin  Boolean  @default(false)
-  teamEmail    String?
+  isTeamLogin Boolean @default(false)
+  teamEmail   String?
 
   // See src/lib/session-version.ts. Null means "minted before versioning";
   // the adapter treats such rows as invalid and deletes them on next use.
-  authVersion  Int?
+  authVersion Int?
 }
 
 model VerificationToken {
@@ -120,9 +120,9 @@ model VerificationToken {
 // ============================================================================
 
 enum AuthorizedEmailStatus {
-  PENDING    // Invitation sent, waiting for confirmation
-  ACTIVE     // Confirmed and can log in
-  REVOKED    // Access removed by account owner
+  PENDING // Invitation sent, waiting for confirmation
+  ACTIVE // Confirmed and can log in
+  REVOKED // Access removed by account owner
 }
 
 model AuthorizedEmail {
@@ -140,7 +140,7 @@ model AuthorizedEmail {
   revokedAt   DateTime?
 
   // Invitation token (for email verification)
-  inviteToken       String?   @unique
+  inviteToken        String?   @unique
   inviteTokenExpires DateTime?
 
   createdAt DateTime @default(now())
@@ -154,9 +154,9 @@ model AuthorizedEmail {
 
 // Token for changing primary email address
 model EmailChangeRequest {
-  id       String @id @default(cuid())
-  userId   String
-  user     User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  id     String @id @default(cuid())
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   newEmail String
   token    String   @unique
@@ -221,10 +221,10 @@ model ProductStatus {
 }
 
 model HostOrganism {
-  id              String  @id @default(cuid())
-  commonName      String
-  scientificName  String?
-  description     String?
+  id                String  @id @default(cuid())
+  commonName        String
+  scientificName    String?
+  description       String?
   optimalConditions String?
 
   createdAt DateTime @default(now())
@@ -243,11 +243,11 @@ enum PromoterStrength {
 }
 
 model Promoter {
-  id          String           @id @default(cuid())
-  name        String           @unique
+  id          String            @id @default(cuid())
+  name        String            @unique
   fullName    String?
   description String?
-  inducible   Boolean          @default(false)
+  inducible   Boolean           @default(false)
   strength    PromoterStrength?
 
   createdAt DateTime @default(now())
@@ -354,27 +354,27 @@ enum VectorCategory {
 
 // File types for canonical vector files
 enum VectorFileType {
-  SNAPGENE       // .dna files
-  GENBANK        // .gb/.gbk files
-  FASTA          // .fasta sequence files
-  PRODUCT_SHEET  // PDF documentation
-  IMAGE          // Vector map images
+  SNAPGENE // .dna files
+  GENBANK // .gb/.gbk files
+  FASTA // .fasta sequence files
+  PRODUCT_SHEET // PDF documentation
+  IMAGE // Vector map images
   OTHER
 }
 
 // File types for lot-specific QC files (shared by VectorLotFile and StrainLotFile)
 enum LotFileType {
-  SEQUENCING_DATA  // Chromatograms, .ab1 files
-  QC_REPORT        // Quality control report
-  COA              // Certificate of Analysis
+  SEQUENCING_DATA // Chromatograms, .ab1 files
+  QC_REPORT // Quality control report
+  COA // Certificate of Analysis
   OTHER
 }
 
 // File types for canonical strain files
 enum StrainFileType {
-  IMAGE          // Strain images (plates, microscopy)
-  PRODUCT_SHEET  // PDF documentation
-  DATASHEET      // Technical datasheet
+  IMAGE // Strain images (plates, microscopy)
+  PRODUCT_SHEET // PDF documentation
+  DATASHEET // Technical datasheet
   OTHER
 }
 
@@ -421,8 +421,8 @@ model Vector {
   currentShippingLotId String?
 
   // File and lot relations
-  files             VectorFile[]
-  lots              VectorLot[]
+  files              VectorFile[]
+  lots               VectorLot[]
   currentShippingLot VectorLot?   @relation("CurrentShippingLot", fields: [currentShippingLotId], references: [id])
 
   // Reverse relations
@@ -444,14 +444,14 @@ model Vector {
 
 // Canonical files for a vector (SnapGene maps, GenBank, product sheets)
 model VectorFile {
-  id       String         @id @default(cuid())
+  id       String @id @default(cuid())
   vectorId String
-  vector   Vector         @relation(fields: [vectorId], references: [id], onDelete: Cascade)
+  vector   Vector @relation(fields: [vectorId], references: [id], onDelete: Cascade)
 
   fileType    VectorFileType
   fileName    String
-  fileSize    Int?    // bytes
-  s3Key       String  // AWS S3 object key
+  fileSize    Int? // bytes
+  s3Key       String // AWS S3 object key
   s3Bucket    String? // optional if using single bucket
   contentType String? // MIME type
 
@@ -470,7 +470,7 @@ model VectorLot {
   vectorId String
   vector   Vector @relation(fields: [vectorId], references: [id], onDelete: Cascade)
 
-  lotNumber      String    // e.g., "LOT-2024-001"
+  lotNumber      String // e.g., "LOT-2024-001"
   manufacturedAt DateTime?
   expiresAt      DateTime?
   notes          String?
@@ -497,8 +497,8 @@ model VectorLotFile {
 
   fileType    LotFileType
   fileName    String
-  fileSize    Int?    // bytes
-  s3Key       String  // AWS S3 object key
+  fileSize    Int? // bytes
+  s3Key       String // AWS S3 object key
   s3Bucket    String? // optional if using single bucket
   contentType String? // MIME type
 
@@ -510,14 +510,14 @@ model VectorLotFile {
 
 // Canonical files for a strain (images, datasheets, product sheets)
 model StrainFile {
-  id       String          @id @default(cuid())
+  id       String       @id @default(cuid())
   strainId String
-  strain   PichiaStrain    @relation(fields: [strainId], references: [id], onDelete: Cascade)
+  strain   PichiaStrain @relation(fields: [strainId], references: [id], onDelete: Cascade)
 
   fileType    StrainFileType
   fileName    String
-  fileSize    Int?    // bytes
-  s3Key       String  // AWS S3 object key
+  fileSize    Int? // bytes
+  s3Key       String // AWS S3 object key
   s3Bucket    String? // optional if using single bucket
   contentType String? // MIME type
 
@@ -536,7 +536,7 @@ model StrainLot {
   strainId String
   strain   PichiaStrain @relation(fields: [strainId], references: [id], onDelete: Cascade)
 
-  lotNumber      String    // e.g., "SLOT-2026-001"
+  lotNumber      String // e.g., "SLOT-2026-001"
   manufacturedAt DateTime?
   expiresAt      DateTime?
   notes          String?
@@ -561,10 +561,10 @@ model StrainLotFile {
   lotId String
   lot   StrainLot @relation(fields: [lotId], references: [id], onDelete: Cascade)
 
-  fileType    LotFileType  // Reuses shared lot file type enum
+  fileType    LotFileType // Reuses shared lot file type enum
   fileName    String
-  fileSize    Int?    // bytes
-  s3Key       String  // AWS S3 object key
+  fileSize    Int? // bytes
+  s3Key       String // AWS S3 object key
   s3Bucket    String? // optional if using single bucket
   contentType String? // MIME type
 
@@ -580,22 +580,22 @@ model PichiaStrain {
   description String?
 
   // Biological details
-  genotype    String?
-  phenotype   String?
-  advantages  String?
+  genotype     String?
+  phenotype    String?
+  advantages   String?
   applications String?
 
   // Pricing (stored in cents)
   salePrice Int?
 
   // Availability and storage
-  availability        String?
+  availability         String?
   shippingRequirements String?
-  storageConditions   String?
-  viabilityPeriod     String?
-  cultureMedia        String?
-  growthConditions    String?
-  citations           String?
+  storageConditions    String?
+  viabilityPeriod      String?
+  cultureMedia         String?
+  growthConditions     String?
+  citations            String?
 
   // File storage (legacy — replaced by StrainFile relation)
   hasFiles  Boolean @default(false)
@@ -655,12 +655,12 @@ enum OrderStatus {
 }
 
 model Order {
-  id              String      @id @default(cuid())
-  orderNumber     String      @unique @default(cuid())
-  status              OrderStatus @default(PENDING)
-  customerEmail       String
-  stripeSessionId     String?     @unique
-  stripePaymentIntentId String?   @unique
+  id                    String      @id @default(cuid())
+  orderNumber           String      @unique @default(cuid())
+  status                OrderStatus @default(PENDING)
+  customerEmail         String
+  stripeSessionId       String?     @unique
+  stripePaymentIntentId String?     @unique
 
   // Totals (in cents)
   subtotal     Int
@@ -795,8 +795,8 @@ model Subscription {
   status        SubscriptionStatus @default(PENDING)
 
   // Fees (in cents)
-  onboardingFee     Int @default(30000) // $300.00
-  minimumProratedFee Int @default(5000)  // $50.00
+  onboardingFee      Int @default(30000) // $300.00
+  minimumProratedFee Int @default(5000) // $50.00
 
   startedAt   DateTime?
   renewalDate DateTime?
@@ -814,9 +814,9 @@ model Subscription {
 }
 
 model SubscriptionVector {
-  id            String   @id @default(cuid())
-  addedAt       DateTime @default(now())
-  proratedAmount Int?    // In cents
+  id             String   @id @default(cuid())
+  addedAt        DateTime @default(now())
+  proratedAmount Int? // In cents
 
   subscriptionId String
   subscription   Subscription @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
@@ -882,13 +882,13 @@ model CustomProject {
   codonOptimizationNotes String?
 
   // Protein info (for single-protein projects)
-  proteinName           String?
+  proteinName            String?
   proteinMolecularWeight Float?
-  proteinDescription    String?
+  proteinDescription     String?
 
   // FASTA processing
-  fastaFileUrl        String?
-  fastaProcessed      Boolean @default(false)
+  fastaFileUrl         String?
+  fastaProcessed       Boolean @default(false)
   fastaProcessingNotes String?
 
   // Custom strain options
@@ -946,22 +946,22 @@ model Protein {
 // ============================================================================
 
 enum ProjectStatus2 {
-  DRAFT          // Being configured by admin
-  PENDING        // Awaiting customer approval/payment
-  IN_PROGRESS    // Active work
-  ON_HOLD        // Paused
-  COMPLETED      // All work done, products shipped
+  DRAFT // Being configured by admin
+  PENDING // Awaiting customer approval/payment
+  IN_PROGRESS // Active work
+  ON_HOLD // Paused
+  COMPLETED // All work done, products shipped
   CANCELLED
 }
 
 enum ProjectVectorRole {
-  INPUT_OWNED   // Customer's existing vector used as input
-  OUTPUT        // New vector being built for customer
+  INPUT_OWNED // Customer's existing vector used as input
+  OUTPUT // New vector being built for customer
 }
 
 enum ProjectStrainRole {
-  INPUT_RESOURCE  // Company's host strain (e.g., BG10)
-  OUTPUT          // New strain produced for customer
+  INPUT_RESOURCE // Company's host strain (e.g., BG10)
+  OUTPUT // New strain produced for customer
 }
 
 enum MilestoneStatus {
@@ -973,11 +973,11 @@ enum MilestoneStatus {
 
 // The top-level work engagement between the company and a customer
 model Project {
-  id          String          @id @default(cuid())
+  id          String         @id @default(cuid())
   projectName String
-  description String?         @db.Text
-  status      ProjectStatus2  @default(DRAFT)
-  notes       String?         @db.Text
+  description String?        @db.Text
+  status      ProjectStatus2 @default(DRAFT)
+  notes       String?        @db.Text
 
   // Cost estimation (in cents)
   estimatedCost           Int?
@@ -991,7 +991,7 @@ model Project {
 
   // Owner
   userId String
-  user   User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   // Relations
   projectVectors    ProjectVector[]
@@ -1014,8 +1014,8 @@ model ProjectVector {
   vector    Vector  @relation(fields: [vectorId], references: [id])
 
   role              ProjectVectorRole
-  integrationMethod String?  // Free text: "SwaI linearization", "PCR amplification", etc.
-  notes             String?  @db.Text
+  integrationMethod String? // Free text: "SwaI linearization", "PCR amplification", etc.
+  notes             String?           @db.Text
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -1034,7 +1034,7 @@ model ProjectStrain {
   strain    PichiaStrain @relation(fields: [strainId], references: [id])
 
   role  ProjectStrainRole
-  notes String?  @db.Text
+  notes String?           @db.Text
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -1056,13 +1056,13 @@ model ProjectMilestone {
   strainId String?
   strain   PichiaStrain? @relation(fields: [strainId], references: [id])
 
-  name      String          // e.g., "Synthesis complete", "Electroporation done"
+  name      String // e.g., "Synthesis complete", "Electroporation done"
   status    MilestoneStatus @default(PENDING)
   sortOrder Int             @default(0)
   notes     String?         @db.Text
 
   completedAt DateTime?
-  completedBy String?   // Admin user ID who marked it complete
+  completedBy String? // Admin user ID who marked it complete
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -1126,11 +1126,11 @@ model ProjectProtein {
 
 // Standard milestone templates auto-applied when products are added to a project
 model MilestoneTemplate {
-  id           String  @id @default(cuid())
-  templateName String  // e.g., "Custom Vector Build", "Strain Generation"
-  productType  String  // "VECTOR" or "STRAIN"
+  id           String @id @default(cuid())
+  templateName String // e.g., "Custom Vector Build", "Strain Generation"
+  productType  String // "VECTOR" or "STRAIN"
 
-  milestoneName String  // The milestone step name
+  milestoneName String // The milestone step name
   sortOrder     Int     @default(0)
   isActive      Boolean @default(true)
 
@@ -1160,7 +1160,7 @@ model ServicePackage {
   whatsIncluded   String?
 
   // Pricing (in cents)
-  estimatedPrice     Int?
+  estimatedPrice      Int?
   estimatedTurnaround String?
 
   active   Boolean @default(true)
@@ -1218,8 +1218,8 @@ enum QuoteStatus {
 }
 
 model ServiceQuote {
-  id          String @id @default(cuid())
-  quoteNumber String @unique @default(cuid())
+  id          String  @id @default(cuid())
+  quoteNumber String  @unique @default(cuid())
   sessionId   String?
 
   // Contact info
@@ -1229,11 +1229,11 @@ model ServiceQuote {
   phoneNumber  String?
 
   // Project details
-  projectName       String?
-  targetProteinName String?
-  proteinTags       String?
+  projectName         String?
+  targetProteinName   String?
+  proteinTags         String?
   specialRequirements String?
-  notes             String?
+  notes               String?
 
   // Selected services (JSON array)
   selectedServices Json?
@@ -1265,51 +1265,142 @@ model ServiceQuote {
 // ============================================================================
 
 enum CodonOptimizationStatus {
-  PENDING     // Job submitted, waiting for worker
-  PROCESSING  // Worker is processing
-  COMPLETED   // Optimization finished successfully
-  FAILED      // Optimization failed
+  PENDING // Job submitted, waiting for worker
+  PROCESSING // Worker is processing
+  COMPLETED // Optimization finished successfully
+  FAILED // Optimization failed
 }
 
 model CodonOptimizationJob {
   // uuid(): guest jobs are readable by anyone holding the id, so it must be
   // unguessable (cuid embeds a timestamp + counter and is enumerable).
-  id        String                   @id @default(uuid())
-  status    CodonOptimizationStatus  @default(PENDING)
+  id     String                  @id @default(uuid())
+  status CodonOptimizationStatus @default(PENDING)
 
   // Input
-  proteinSequence   String   @db.Text
+  proteinSequence   String  @db.Text
   proteinName       String?
-  targetOrganism    String   @default("pichia")  // e.g., "pichia", "ecoli"
+  targetOrganism    String  @default("pichia") // e.g., "pichia", "ecoli"
   notificationEmail String?
 
   // Restriction enzyme exclusion choices
-  vectorName          String?              // Selected BioGrammatics vector (e.g., "pPICZ-A")
+  vectorName          String? // Selected BioGrammatics vector (e.g., "pPICZ-A")
   goldenGateExclusion Boolean @default(false) // Whether Golden Gate Type IIS sites were excluded
-  excludedEnzymeNames String?              // Comma-separated resolved enzyme names (e.g., "PmeI,SwaI,BsaI")
+  excludedEnzymeNames String? // Comma-separated resolved enzyme names (e.g., "PmeI,SwaI,BsaI")
 
   // Output
-  dnaSequence       String?  @db.Text
-  errorMessage      String?
+  dnaSequence  String? @db.Text
+  errorMessage String?
 
   // Twist synthesizability scoring
-  twistScore        String?  // "BUILDABLE" or "UNBUILDABLE"
-  twistDifficulty   String?  // "STANDARD", "COMPLEX", or "NOT ACCEPTED"
-  twistErrors       String?  @db.Text  // JSON array of Twist issue objects
+  twistScore      String? // "BUILDABLE" or "UNBUILDABLE"
+  twistDifficulty String? // "STANDARD", "COMPLEX", or "NOT ACCEPTED"
+  twistErrors     String? @db.Text // JSON array of Twist issue objects
 
   // Timing
-  startedAt         DateTime?
-  completedAt       DateTime?
-  emailSentAt       DateTime?
+  startedAt   DateTime?
+  completedAt DateTime?
+  emailSentAt DateTime?
 
-  createdAt         DateTime @default(now())
-  updatedAt         DateTime @updatedAt
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 
   // Optional user relation (for logged-in users)
-  userId            String?
-  user              User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  userId String?
+  user   User?   @relation(fields: [userId], references: [id], onDelete: SetNull)
 
   @@index([status])
   @@index([userId])
   @@index([createdAt])
+}
+
+// ============================================================================
+// REQUEST LOG
+// ============================================================================
+// A server-side record of who asks for public pages. It exists to answer one
+// question the client-side alternatives structurally cannot: which AI
+// assistants read this site, and does that reading turn into visits.
+//
+// Crawlers do not execute JavaScript, so a browser-based analytics tag sees
+// exactly none of them — not "some", not "miscounted", none. And humans
+// arriving from an AI answer often carry no referrer at all, which GA-style
+// tools file under "Direct" alongside bookmarks. Both halves of the question
+// are only visible from the server.
+//
+// Nothing here is personal data, by construction: no IP address, no user or
+// session id, only the referrer's HOST rather than its URL (so query strings
+// can never land in the table), and only paths outside PRIVATE_PATH_PREFIXES
+// — so a signed-in person's movement through /admin or /account is never
+// recorded. That is also why this needs no consent banner and no cookie.
+
+enum RequestChannel {
+  AI_CRAWLER // GPTBot, ClaudeBot, PerplexityBot — read the page, ran no JS
+  AI_REFERRAL // a person arriving from an AI assistant's answer
+  SEARCH_CRAWLER // Googlebot, bingbot
+  SEARCH_REFERRAL // a person arriving from a search engine
+  OTHER_BOT // SEO tools, monitors, scrapers, bare scripts
+  REFERRAL // a person arriving from some other site
+  DIRECT // a person with no referrer: typed, bookmarked, or stripped
+  INTERNAL // navigation within this site
+}
+
+/// Deduped user-agent strings. The UA is ~45% of a raw log row and its
+/// cardinality is tiny — a few hundred distinct values a year, because both
+/// bots and browsers repeat themselves — so normalising it out roughly halves
+/// the cost of the table it points at.
+model UserAgent {
+  id    Int    @id @default(autoincrement())
+  /// Truncated to 512 chars: it carries a unique index, and Postgres btree
+  /// entries are capped near 2704 bytes. Hostile clients do send huge UAs.
+  value String @unique @db.VarChar(512)
+
+  /// Classification is a property of the UA, so it is resolved once on first
+  /// sight rather than per request.
+  channel RequestChannel
+  botName String?        @db.VarChar(64)
+
+  firstSeen DateTime     @default(now())
+  lastSeen  DateTime     @updatedAt
+  requests  RequestLog[]
+}
+
+/// Raw rows, pruned to a rolling window (REQUEST_LOG_RETENTION_DAYS). Kept for
+/// the questions the daily rollup did not anticipate; DailyTraffic is what
+/// survives long-term.
+///
+/// There is deliberately no `status` column: proxy.ts runs before the route is
+/// rendered, so the response status is not observable from where this is
+/// recorded. Better to omit it than to invent one.
+model RequestLog {
+  id           Int            @id @default(autoincrement())
+  at           DateTime       @default(now())
+  method       String         @db.VarChar(8)
+  path         String         @db.VarChar(512)
+  referrerHost String?        @db.VarChar(255)
+  channel      RequestChannel
+  botName      String?        @db.VarChar(64)
+  userAgentId  Int?
+  userAgent    UserAgent?     @relation(fields: [userAgentId], references: [id], onDelete: SetNull)
+
+  @@index([at])
+  @@index([channel, at])
+  @@index([userAgentId])
+}
+
+/// The permanent history, and the thing the admin page reads. Counters are
+/// incremented in the same flush that writes the raw rows, so there is no
+/// scheduled job to forget about and the aggregate is never stale.
+///
+/// botName is "" rather than null for non-bot channels because it is part of
+/// the primary key, and Postgres treats NULLs in a key as distinct — every
+/// upsert would insert a new row instead of incrementing.
+model DailyTraffic {
+  day     DateTime       @db.Date
+  channel RequestChannel
+  botName String         @db.VarChar(64)
+  path    String         @db.VarChar(512)
+  count   Int            @default(0)
+
+  @@id([day, channel, botName, path])
+  @@index([day])
 }
