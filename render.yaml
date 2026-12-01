@@ -26,10 +26,14 @@ databases:
     # dashboard currently has it Disabled. The real failure mode of a full disk
     # is not cost, it is that the database becomes unhealthy and is suspended;
     # autoscaling trades that outage for silent growth (at 90% full it grows
-    # 50% rounded up to a 5 GB multiple, so 5 GB becomes 10 GB). Left off because
-    # nothing in the schema currently grows unattended; revisit it the moment
-    # anything append-only lands (a request log, an audit trail, an event table)
-    # and give that table a retention policy in the same commit.
+    # 50% rounded up to a 5 GB multiple, so 5 GB becomes 10 GB).
+    #
+    # Still off. The one append-only thing to land since this was written is the
+    # traffic log (60b6b16), and it shipped bounded: raw `RequestLog` rows are
+    # pruned to REQUEST_LOG_RETENTION_DAYS and only the aggregated `DailyTraffic`
+    # rows are permanent, so it reaches a steady state rather than growing.
+    # Revisit the moment something append-only lands WITHOUT a retention policy —
+    # that is the case autoscaling exists for.
     databaseName: biogrammatics
     user: biogrammatics
     # No external access (closes H58). Nothing outside Render needs to reach
@@ -102,8 +106,41 @@ services:
         fromDatabase:
           name: biogrammatics-nextjs-db
           property: connectionString
+      # --- Launch origin ---------------------------------------------------
+      # These three turn the beta into the public site. They only make sense
+      # together, which is why they live on this branch rather than being
+      # flipped one at a time in the dashboard: SITE_INDEXABLE without SITE_URL
+      # invites Google to index a hostname that is about to disappear, and
+      # either one without NEXTAUTH_URL mails sign-in links to the old host.
+      #
+      # Order on launch day: cut DNS over to this service first, confirm it
+      # answers on www, then merge. The Blueprint sync applies all three and
+      # restarts the service; `site.ts` reads process.env lazily, so the site
+      # opens on that restart with no rebuild.
       - key: NEXTAUTH_URL
-        value: https://beta.biogrammatics.com
+        # LAUNCH CHANGE: from https://beta.biogrammatics.com. Magic-link
+        # sign-in emails are built from this. Left on beta, every link sent
+        # after launch lands on the wrong host — and this is the only one of
+        # the three that is already wrong rather than merely absent.
+        value: https://www.biogrammatics.com
+      - key: SITE_URL
+        # LAUNCH CHANGE: new. `siteUrl()` falls back to the beta hostname when
+        # this is unset, so canonical URLs, Open Graph tags and every sitemap
+        # entry name beta until it is set.
+        value: https://www.biogrammatics.com
+      - key: SITE_INDEXABLE
+        # LAUNCH CHANGE: new, and the single flag that decides whether the site
+        # is crawlable at all. Absent or anything but the exact string "true"
+        # serves `Disallow: /` from robots.txt, `noindex, nofollow` in the
+        # document head, and an empty sitemap. "true" lifts all three at once.
+        #
+        # Declared here rather than left in the dashboard (AUDIT H39) so the
+        # most consequential setting on the site is visible to anyone reading
+        # the repo and changes through review. The cost of declaring it: Render
+        # now owns the value, so a dashboard edit is reverted by the next
+        # Blueprint sync. After this merges, change it here.
+        value: "true"
+      # ----------------------------------------------------------------------
       - key: NEXTAUTH_SECRET
         generateValue: true
       - key: RESEND_API_KEY
@@ -248,7 +285,12 @@ services:
           name: biogrammatics-nextjs-db
           property: connectionString
       - key: NEXTAUTH_URL
-        value: https://beta.biogrammatics.com
+        # LAUNCH CHANGE: from https://beta.biogrammatics.com, in step with the
+        # web service. The worker builds the "your optimization is ready" link
+        # from this (worker/codon-worker.ts), and its code falls back to the
+        # beta hostname as a literal — so this variable, not the code, is what
+        # keeps those emails pointing at the live site.
+        value: https://www.biogrammatics.com
       - key: RESEND_API_KEY
         sync: false
       - key: EMAIL_FROM
