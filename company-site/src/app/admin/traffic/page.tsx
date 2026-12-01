@@ -107,16 +107,8 @@ export default async function AdminTrafficPage() {
   return (
     <div className="space-y-8">
       <div>
-        {/*
-          White, like the headings on /products: the admin layout gives `main`
-          no surface of its own, so anything outside a panel renders straight
-          onto the background video. gray-900 here measured as an invisible
-          dark smudge on dark footage. Every other admin page has the same
-          problem with its own heading — see the note in the commit; the real
-          fix is a ground colour on the layout.
-        */}
-        <h1 className="text-3xl font-bold text-white drop-shadow-lg">Traffic</h1>
-        <p className="text-white/80 drop-shadow mt-1">
+        <h1 className="text-3xl font-bold text-gray-900">Traffic</h1>
+        <p className="text-gray-600 mt-1">
           Public pages only, last {WINDOW_DAYS} days (UTC). Recorded on the server, so this
           counts crawlers — which run no JavaScript and are invisible to browser-based
           analytics — as well as people.
@@ -269,11 +261,10 @@ export default async function AdminTrafficPage() {
         )}
       </section>
 
-      {/* Outside a panel too, so it takes the same treatment as the heading. */}
-      <p className="text-sm text-white/80 drop-shadow">
+      <p className="text-sm text-gray-500">
         No cookies, no JavaScript, no IP addresses and no visitor identifiers are involved —
         which is why this needs no consent banner. See{" "}
-        <Link href="/cookies" className="text-white underline hover:no-underline">
+        <Link href="/cookies" className="text-blue-600 hover:underline">
           the cookie policy
         </Link>
         , which lists everything the site does store in a browser.
