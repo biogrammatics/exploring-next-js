@@ -5,6 +5,7 @@ import {
   isBeaconChannel,
   isLoggablePath,
   isPageRequest,
+  looksLikeProbe,
   normalizePath,
   referrerHost,
   sanitizeBeaconPath,
@@ -186,6 +187,79 @@ describe("isPageRequest", () => {
     for (const dest of ["image", "script", "style", "font", "iframe", "video"]) {
       expect(isPageRequest(dest), dest).toBe(false);
     }
+  });
+});
+
+describe("probe paths", () => {
+  it.each([
+    "/.env",
+    "/.env.production",
+    "/app/.env",
+    "/backend/.env",
+    "/.aws/config",
+    "/.npmrc",
+    "/.netrc",
+    "/.kube/config",
+    "/.git/config",
+    "/phpinfo.php",
+    "/test.php",
+    "/actuator/env",
+    "/actuator/configprops",
+    "/debug/vars",
+    "/server-status",
+    "/wp-admin",
+    "/wp-login.php",
+    "/%2f%2eenv",
+    "/%2f%2eaws%2fcredentials",
+  ])("treats %s as a scanner", (path) => {
+    expect(looksLikeProbe(path), path).toBe(true);
+  });
+
+  it.each([
+    "/",
+    "/vectors",
+    "/vectors/pgab1",
+    "/strains",
+    "/pichia-protein-expression-services",
+    "/codon-optimization",
+    "/robots.txt",
+    "/sitemap.xml",
+    "/privacy",
+  ])("leaves %s alone", (path) => {
+    expect(looksLikeProbe(path), path).toBe(false);
+  });
+
+  it("does not treat /.well-known as an attack", () => {
+    // security.txt and ACME challenges live under a dot-directory. Filing a
+    // certificate renewal as a scanner would be its own small disaster.
+    expect(looksLikeProbe("/.well-known/security.txt")).toBe(false);
+    expect(looksLikeProbe("/.well-known/acme-challenge/abc123")).toBe(false);
+  });
+
+  it("names a probe even when it sends a convincing browser user-agent", () => {
+    // The reason this exists. A sweep on 2026-12-01 fetched ~20 of these in a
+    // minute and every one was classified DIRECT — counted as a person —
+    // because the scanner's user-agent is indistinguishable from Chrome.
+    expect(
+      classifyRequest({ userAgent: BROWSER, referrer: null, host: "biogrammatics.com", path: "/.env" }),
+    ).toEqual({ channel: "OTHER_BOT", botName: "probe" });
+  });
+
+  it("still credits a named crawler that happens to ask for an odd path", () => {
+    // Knowing GPTBot asked for something strange is more useful than knowing
+    // "a probe" did, so the named-crawler tables win.
+    expect(
+      classifyRequest({
+        userAgent: "Mozilla/5.0 (compatible; GPTBot/1.2)",
+        referrer: null,
+        host: "biogrammatics.com",
+        path: "/.env",
+      }),
+    ).toEqual({ channel: "AI_CRAWLER", botName: "GPTBot" });
+  });
+
+  it("does not change classification when no path is supplied", () => {
+    expect(classify(BROWSER).channel).toBe("DIRECT");
   });
 });
 

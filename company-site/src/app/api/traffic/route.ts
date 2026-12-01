@@ -72,6 +72,9 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     userAgent: request.headers.get("user-agent"),
     referrer,
     host: request.headers.get("host"),
+    // Also hardening: a probe path posted here classifies as OTHER_BOT, which
+    // `isBeaconChannel` then refuses outright.
+    path,
   });
 
   // Refused rather than coerced: a crawler classification here is a forged

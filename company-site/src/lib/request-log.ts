@@ -26,6 +26,12 @@ export interface RequestFacts {
   referrer: string | null;
   /** The host this site was reached on, for same-origin detection. */
   host: string | null;
+  /**
+   * The normalized path, for probe detection. Optional because the channel of
+   * an ordinary request does not depend on which page was asked for — only
+   * scanners are identified this way.
+   */
+  path?: string | null;
 }
 
 export interface Classification {
@@ -206,6 +212,55 @@ export function hostWithoutPort(host: string): string {
   return colon === -1 ? lower : lower.slice(0, colon);
 }
 
+/**
+ * Paths that only a vulnerability scanner asks for.
+ *
+ * Added after a sweep on 2026-12-01 fetched about twenty of these in one
+ * minute — `.env`, `.aws/config`, `.npmrc`, `.netrc`, `.kube/config`,
+ * `phpinfo.php`, `/actuator/env` — and every one was filed as DIRECT, which
+ * HUMAN_CHANNELS counts as a person. The scanner sends a browser user-agent,
+ * so no amount of user-agent matching catches it. The path is the tell: there
+ * is no referrer, no session and no human who types `/.env`.
+ *
+ * Judgement is by path rather than by response status on purpose. The proxy
+ * runs before the route resolves and never learns the status — which is why
+ * `RequestLog` has no status column — so "it 404ed" is not available here.
+ */
+const PROBE_PATH_PREFIXES: readonly string[] = [
+  "/actuator",
+  "/cgi-bin",
+  "/debug",
+  "/phpmyadmin",
+  "/server-info",
+  "/server-status",
+  "/solr",
+  "/vendor",
+  "/wordpress",
+  "/wp-admin",
+  "/wp-content",
+  "/wp-includes",
+];
+
+export function looksLikeProbe(path: string): boolean {
+  const lower = path.toLowerCase();
+
+  // Percent-encoded dot or slash. "/%2f%2eenv" is only ever an attempt to slip
+  // a traversal past a filter; nothing this site links to contains one.
+  if (lower.includes("%2e") || lower.includes("%2f")) return true;
+
+  // PHP on a Next.js site. There has never been an interpreter to hit.
+  if (lower.endsWith(".php")) return true;
+
+  // A dot-file or dot-directory in any position: /.env, /app/.env,
+  // /.aws/config, /.git/config. `.well-known` is the one real exception —
+  // security.txt and ACME challenges genuinely live under it, and treating a
+  // certificate renewal as an attack would be its own small disaster.
+  const segments = lower.split("/").filter(Boolean);
+  if (segments.some((s) => s.startsWith(".") && s !== ".well-known")) return true;
+
+  return PROBE_PATH_PREFIXES.some((p) => lower === p || lower.startsWith(`${p}/`));
+}
+
 function matchCrawler(
   userAgent: string,
   table: ReadonlyArray<readonly [string, string]>,
@@ -228,6 +283,14 @@ export function classifyRequest(facts: RequestFacts): Classification {
   const searchBot = matchCrawler(ua, SEARCH_CRAWLERS);
   if (searchBot) {
     return { channel: "SEARCH_CRAWLER", botName: searchBot };
+  }
+
+  // Before the generic-bot tokens so that a probe gets a name rather than a
+  // null, and before the human branch because that is where these were
+  // landing: scanners send a convincing browser user-agent, so DIRECT was
+  // swallowing them and counting each one as a visitor.
+  if (facts.path && looksLikeProbe(facts.path)) {
+    return { channel: "OTHER_BOT", botName: "probe" };
   }
 
   if (GENERIC_BOT_TOKENS.some((token) => ua.includes(token))) {

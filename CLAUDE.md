@@ -108,7 +108,12 @@ do not re-implement.
   `classifyRequest` is the judgment and is pure; the writer is plumbing.
   Two orderings in it are load-bearing and tested: AI crawlers before search
   crawlers (`applebot` ⊂ `Applebot-Extended`), AI referrers before search
-  referrers (`gemini.google.com` is a Google host). `isPageRequest` gates on
+  referrers (`gemini.google.com` is a Google host). A third: `looksLikeProbe`
+  runs after the named-crawler tables but before the generic bot tokens and
+  the human branch, because scanners sweeping for `/.env` and `/phpinfo.php`
+  send a convincing browser user-agent and were landing in `DIRECT`, i.e.
+  counted as people. `/.well-known` is exempt — ACME renewals live there.
+  `isPageRequest` gates on
   `Sec-Fetch-Dest` and is the only thing keeping one page view from becoming
   eleven rows — Next prefetches every link in the nav, and those arrive with
   no `RSC` header and no visible `_rsc` parameter, so nothing else separates

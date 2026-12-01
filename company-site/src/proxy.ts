@@ -51,7 +51,7 @@ export function proxy(request: NextRequest): NextResponse {
       const userAgent = request.headers.get("user-agent");
       const referrer = request.headers.get("referer");
       const host = request.headers.get("host");
-      const { channel, botName } = classifyRequest({ userAgent, referrer, host });
+      const { channel, botName } = classifyRequest({ userAgent, referrer, host, path });
 
       recordRequest({
         at: new Date(),

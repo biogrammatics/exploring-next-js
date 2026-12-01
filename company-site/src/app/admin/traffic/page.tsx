@@ -76,6 +76,13 @@ export default async function AdminTrafficPage() {
         channel: true,
         botName: true,
         referrerHost: true,
+        source: true,
+        // The "Who / from" column read "—" on every automated row, because
+        // `classifyRequest` only names crawlers it recognises and everything
+        // else gets a null botName. The user-agent was in the database the
+        // whole time and simply was not selected, so a scanner sweep showed
+        // up completely anonymous.
+        userAgent: { select: { value: true } },
       },
     }),
     prisma.requestLog.count(),
@@ -254,7 +261,30 @@ export default async function AdminTrafficPage() {
                       {CHANNEL_LABELS[row.channel]}
                     </td>
                     <td className="py-2 text-gray-500">
-                      {row.botName ?? row.referrerHost ?? "—"}
+                      {row.botName ? (
+                        <span
+                          className={
+                            row.botName === "probe"
+                              ? "text-xs bg-amber-100 text-amber-900 px-1.5 py-0.5 rounded"
+                              : ""
+                          }
+                        >
+                          {row.botName}
+                        </span>
+                      ) : (
+                        row.referrerHost ?? "—"
+                      )}
+                      {/* The user-agent is the fallback, not a replacement: a
+                          named crawler or a referrer host says more in less
+                          space. Truncated with the full string on hover. */}
+                      {!row.botName && !row.referrerHost && row.userAgent?.value && (
+                        <span
+                          className="block text-xs text-gray-400 truncate max-w-[22rem]"
+                          title={row.userAgent.value}
+                        >
+                          {row.userAgent.value}
+                        </span>
+                      )}
                     </td>
                   </tr>
                 ))}
