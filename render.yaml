@@ -1,8 +1,35 @@
 databases:
   - name: biogrammatics-nextjs-db
-    # Basic-256mb (0.1 CPU, 256 MB). The database was upgraded from free in the
-    # dashboard; a Blueprint declaring a lower plan fails sync ("cannot downgrade").
-    plan: 0.1c-256mb
+    # LAUNCH CHANGE: 0.5c-1g (0.5 CPU, 1 GB), $19/mo — from 0.1c-256mb
+    # (0.1 CPU, 256 MB), $6/mo.
+    #
+    # The highest-value single upgrade on the account. A tenth of a core and
+    # ~64 MB of shared buffers currently serves the catalogue, checkout,
+    # sessions and the worker's polling between them.
+    #
+    # The database was upgraded from free in the dashboard; a Blueprint
+    # declaring a lower plan fails sync ("cannot downgrade"), so this file must
+    # never fall behind the dashboard.
+    plan: 0.5c-1g
+    # Storage is billed separately ($0.30/GB) and is deliberately NOT declared
+    # here. Observed in the dashboard 2026-11-30: 5 GB provisioned, 2.02% used
+    # (~103 MB), so ~4.9 GB free. That is $1.50/mo, and it does not move when
+    # the compute plan changes — Render sizes and bills the two independently.
+    #
+    # With diskSizeGB omitted, Render retains whatever is provisioned. Declaring
+    # it applies immediately, can never be reduced, and only accepts 1 GB or
+    # multiples of 5 — so a blueprint pinned at 5 would start failing sync the
+    # first time anyone raises storage in the dashboard, exactly as a pinned
+    # lower compute plan does. Leave it out.
+    #
+    # `storageAutoscalingEnabled: true` is worth considering at launch; the
+    # dashboard currently has it Disabled. The real failure mode of a full disk
+    # is not cost, it is that the database becomes unhealthy and is suspended;
+    # autoscaling trades that outage for silent growth (at 90% full it grows
+    # 50% rounded up to a 5 GB multiple, so 5 GB becomes 10 GB). Left off because
+    # nothing in the schema currently grows unattended; revisit it the moment
+    # anything append-only lands (a request log, an audit trail, an event table)
+    # and give that table a retention policy in the same commit.
     databaseName: biogrammatics
     user: biogrammatics
     # No external access (closes H58). Nothing outside Render needs to reach
@@ -36,10 +63,17 @@ services:
   - type: web
     name: biogrammatics-nextjs
     runtime: node
-    # 0.5 CPU / 512 MB, $7/month (formerly "starter"). Must match the dashboard:
-    # a Blueprint sync applies this value, and "free" here downgraded the service
-    # once already. Paid plan also enables preDeployCommand.
-    plan: 0.5c-512mb
+    # LAUNCH CHANGE: 1c-2g (1 CPU, 2 GB), $25/mo — from 0.5c-512mb
+    # (0.5 CPU, 512 MB), $7/mo.
+    #
+    # The catalogue pages query Prisma on every request and robots.ts is
+    # force-dynamic, so crawlers land straight on SSR work rather than on cached
+    # HTML. Half a core absorbing that alongside checkout is the thin part.
+    #
+    # Must match the dashboard: a Blueprint sync applies this value, and "free"
+    # here downgraded the service once already. Paid plan also enables
+    # preDeployCommand.
+    plan: 1c-2g
     rootDir: company-site
     buildCommand: npm install && npm run build
     # Schema sync runs as a pre-deploy step: after build, before the new instance
@@ -189,6 +223,17 @@ services:
   - type: worker
     name: biogrammatics-codon-worker
     runtime: node
+    # HELD at 0.5c-512mb (0.5 CPU, 512 MB), $7/mo — deliberately not upgraded
+    # with the other two.
+    #
+    # This is the only plan here that buys throughput rather than safety. The
+    # optimizers are CPU-bound, so 1c-2g ($25/mo) would roughly halve the time
+    # per job, but memory is not the constraint — the ninemer tables are ~2 MB
+    # of JSON and sit comfortably inside 512 MB. Codon optimization is a free
+    # public tool, so queue latency is a complaint to answer when it arrives,
+    # not a risk to pre-empt. Upgrade when job wait times become the thing
+    # people mention.
+    #
     # Render renamed instance plans to cpu/memory names; "starter" (0.5 CPU, 512 MB,
     # $7/month) is now 0.5c-512mb. Legacy names fail Blueprint sync validation.
     plan: 0.5c-512mb
