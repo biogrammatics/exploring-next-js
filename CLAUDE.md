@@ -113,8 +113,18 @@ do not re-implement.
   eleven rows — Next prefetches every link in the nav, and those arrive with
   no `RSC` header and no visible `_rsc` parameter, so nothing else separates
   them. Absent means a non-browser client and is always counted; that is how
-  crawlers get in. The accepted cost is that an in-site click looks exactly
-  like a prefetch, so the log counts arrivals, not onward browsing. Only paths outside
+  crawlers get in. An in-site click is byte-identical to a prefetch (all 19
+  headers, measured), so onward browsing cannot be recovered server-side at
+  all: `components/traffic-beacon.tsx` reports it from the page and
+  `api/traffic` validates and records it with `source: CLIENT`. That endpoint
+  is public and unauthenticated — rate-limit it, validate the path with
+  `sanitizeBeaconPath`, and never let a forged user-agent write a crawler row
+  (`isBeaconChannel`). Attribution works because `document.referrer` does not
+  change across client-side navigation, so onward views keep the arrival
+  channel with no cookie and no identifier; that is also why the beacon sits
+  outside `ConsentProvider` and has no entry in `consent.ts`. It is disclosed
+  on `/cookies` under "How we count visits" — adding any new signal here means
+  updating that section in the same commit. Only paths outside
   `PRIVATE_PATH_PREFIXES` are logged and only the referrer's host is stored —
   no IPs, no identifiers — which is why it needs no consent. Raw rows are
   pruned to `REQUEST_LOG_RETENTION_DAYS`; `DailyTraffic` is the permanent

@@ -10,6 +10,7 @@ import { Analytics } from "@/app/components/consent/analytics";
 import { ConsentBanner } from "@/app/components/consent/consent-banner";
 import { ConsentProvider } from "@/app/components/consent/consent-context";
 import { isIndexable, SITE_NAME, siteUrl } from "@/lib/site";
+import { TrafficBeacon } from "@/app/components/traffic-beacon";
 import "./globals.css";
 
 const geistSans = Geist({
@@ -121,6 +122,15 @@ export default function RootLayout({
           <ConsentBanner />
           <Analytics />
         </ConsentProvider>
+        {/*
+          Outside ConsentProvider on purpose. This is not a consent-gated
+          tracker: it stores nothing in the browser and carries no identifier,
+          so it sits beside the server-side log rather than beside Analytics,
+          which renders nothing without an explicit yes. Putting it inside
+          would imply a category exists for it, and `lib/consent.ts` is the
+          only thing allowed to say what the site stores.
+        */}
+        <TrafficBeacon />
       </body>
     </html>
   );

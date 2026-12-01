@@ -1,10 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
   classifyRequest,
+  HUMAN_CHANNELS,
+  isBeaconChannel,
   isLoggablePath,
   isPageRequest,
   normalizePath,
   referrerHost,
+  sanitizeBeaconPath,
 } from "./request-log";
 
 const BROWSER =
@@ -182,6 +185,61 @@ describe("isPageRequest", () => {
   it("drops subresources", () => {
     for (const dest of ["image", "script", "style", "font", "iframe", "video"]) {
       expect(isPageRequest(dest), dest).toBe(false);
+    }
+  });
+});
+
+describe("sanitizeBeaconPath", () => {
+  it("accepts a normal public path and normalizes it", () => {
+    expect(sanitizeBeaconPath("/vectors/")).toBe("/vectors");
+    expect(sanitizeBeaconPath("/vectors?utm_source=x")).toBe("/vectors");
+    expect(sanitizeBeaconPath(" /strains ")).toBe("/strains");
+  });
+
+  it("rejects anything that is not a site-relative path", () => {
+    // Everything here arrives on a public unauthenticated POST, so none of it
+    // may be trusted to be what the page would have sent.
+    for (const bad of [
+      "https://evil.test/x",
+      "//evil.test/x", // protocol-relative: another origin that starts with "/"
+      "vectors",
+      "",
+      "   ",
+    ]) {
+      expect(sanitizeBeaconPath(bad), JSON.stringify(bad)).toBeNull();
+    }
+  });
+
+  it("rejects non-strings", () => {
+    for (const bad of [null, undefined, 42, {}, ["/vectors"], true]) {
+      expect(sanitizeBeaconPath(bad), JSON.stringify(bad)).toBeNull();
+    }
+  });
+
+  it("applies the same private-path rule as the proxy", () => {
+    expect(sanitizeBeaconPath("/admin/orders")).toBeNull();
+    expect(sanitizeBeaconPath("/account")).toBeNull();
+    expect(sanitizeBeaconPath("/checkout/success")).toBeNull();
+  });
+
+  it("rejects an over-long path rather than truncating it", () => {
+    expect(sanitizeBeaconPath(`/${"a".repeat(600)}`)).toBeNull();
+  });
+});
+
+describe("isBeaconChannel", () => {
+  it("refuses crawler channels", () => {
+    // The beacon runs only where JavaScript runs, so a crawler can never
+    // genuinely be the source. Accepting one would let anyone with curl write
+    // into the AI crawler numbers by forging a user-agent.
+    expect(isBeaconChannel("AI_CRAWLER")).toBe(false);
+    expect(isBeaconChannel("SEARCH_CRAWLER")).toBe(false);
+    expect(isBeaconChannel("OTHER_BOT")).toBe(false);
+  });
+
+  it("accepts the human channels", () => {
+    for (const channel of HUMAN_CHANNELS) {
+      expect(isBeaconChannel(channel), channel).toBe(true);
     }
   });
 });

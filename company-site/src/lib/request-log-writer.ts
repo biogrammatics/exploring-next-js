@@ -43,6 +43,13 @@ interface PendingRow {
   userAgent: string | null;
   channel: Classification["channel"];
   botName: string | null;
+  /**
+   * Where the row came from. Omitted means SERVER — the proxy saw it. CLIENT
+   * means the in-page beacon reported an onward click, which the proxy cannot
+   * distinguish from a prefetch (see `isPageRequest`). Both kinds increment
+   * the same daily counters; this only separates them in the raw rows.
+   */
+  source?: "SERVER" | "CLIENT";
 }
 
 const FLUSH_INTERVAL_MS = 5_000;
@@ -216,6 +223,7 @@ export async function flush(): Promise<void> {
         referrerHost: row.referrerHost,
         channel: row.channel,
         botName: row.botName?.slice(0, MAX_BOT_NAME) ?? null,
+        source: row.source ?? "SERVER",
         userAgentId: row.userAgent
           ? (userAgentIds.get(row.userAgent.slice(0, MAX_USER_AGENT)) ?? null)
           : null,

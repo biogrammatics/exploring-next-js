@@ -167,6 +167,38 @@ export default function CookiePolicyPage() {
             )}
           </section>
 
+          {/*
+            Counting visits is not a cookie, but it is measurement, and leaving
+            it unsaid is how a cookie policy becomes untrue (AUDIT M57). It is
+            described here rather than offered as a consent category because
+            there is nothing to consent to: it stores nothing in the browser
+            and keeps no identifier, so `lib/consent.ts` has no entry for it.
+          */}
+          <section>
+            <h2 className="text-xl font-semibold text-gray-900 mb-3">
+              How we count visits
+            </h2>
+            <p className="mb-3">
+              We count how often each public page is read, so that we can tell which
+              pages are useful and which search engines and AI assistants are reading
+              the site. Most of this happens on our own server as it answers each
+              request. A small script in the page also tells us when you move from one
+              page to another, because that part is invisible to the server.
+            </p>
+            <p className="mb-3">
+              What is recorded is the page address, the time, the kind of browser or
+              robot that asked for it, and the website you came from &mdash; the site
+              name only, never the full link or anything you typed into a search box.
+              Nothing is stored in your browser, nothing identifies you, and nothing
+              links one page view to another or to any order or account. There is no
+              consent choice for this because there is nothing to consent to: we are
+              not storing anything on your device.
+            </p>
+            <p>
+              Pages behind sign-in, your cart and the checkout are never counted.
+            </p>
+          </section>
+
           {/* Third parties */}
           <section>
             <h2 className="text-xl font-semibold text-gray-900 mb-3">Other companies</h2>

@@ -315,6 +315,29 @@ export const CHANNEL_LABELS: Record<RequestChannel, string> = {
   ["INTERNAL"]: "Within the site",
 };
 
+/**
+ * Validate a path reported by the in-page beacon, or reject it.
+ *
+ * Everything the beacon sends is attacker-controlled: it arrives on a public,
+ * unauthenticated POST that anyone can call with anything. The rules are
+ * therefore the same ones the proxy applies to a path it observed itself, plus
+ * the two the proxy got for free by being handed a real URL — it has to be a
+ * string, and it has to be a site-relative path rather than an absolute URL
+ * pointing somewhere else.
+ *
+ * Returns the normalized path, or null if it must not be recorded.
+ */
+export function sanitizeBeaconPath(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  // A leading "//" is protocol-relative — "//evil.test/x" is another origin,
+  // not a path on this site, and it starts with "/" so a naive check passes.
+  if (!trimmed.startsWith("/") || trimmed.startsWith("//")) return null;
+  if (trimmed.length > MAX_PATH) return null;
+  const path = normalizePath(trimmed);
+  return isLoggablePath(path) ? path : null;
+}
+
 /** The channels that represent a person, for "real visits" totals. */
 export const HUMAN_CHANNELS: readonly RequestChannel[] = [
   "AI_REFERRAL",
@@ -323,3 +346,16 @@ export const HUMAN_CHANNELS: readonly RequestChannel[] = [
   "DIRECT",
   "INTERNAL",
 ];
+
+/**
+ * Whether a classification may come from the beacon.
+ *
+ * The beacon only runs where JavaScript runs, so a crawler can never be the
+ * true source of one of these. A request that classifies as a crawler is
+ * therefore someone posting to the endpoint with a forged user-agent, and
+ * accepting it would let anyone write whatever they liked into the one number
+ * this whole log exists to report. Crawler counts stay server-observed.
+ */
+export function isBeaconChannel(channel: RequestChannel): boolean {
+  return HUMAN_CHANNELS.includes(channel);
+}

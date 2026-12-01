@@ -1333,6 +1333,11 @@ model CodonOptimizationJob {
 // — so a signed-in person's movement through /admin or /account is never
 // recorded. That is also why this needs no consent banner and no cookie.
 
+enum RequestSource {
+  SERVER // seen by src/proxy.ts: a document request, crawlers included
+  CLIENT // reported by the in-page beacon: an onward click the proxy cannot see
+}
+
 enum RequestChannel {
   AI_CRAWLER // GPTBot, ClaudeBot, PerplexityBot — read the page, ran no JS
   AI_REFERRAL // a person arriving from an AI assistant's answer
@@ -1381,6 +1386,11 @@ model RequestLog {
   botName      String?        @db.VarChar(64)
   userAgentId  Int?
   userAgent    UserAgent?     @relation(fields: [userAgentId], references: [id], onDelete: SetNull)
+  // Additive with a default so `prisma db push` stays non-destructive on
+  // deploy. Deliberately NOT part of the DailyTraffic key: changing that
+  // primary key would make the pre-deploy push destructive, and the daily
+  // totals want every view of a page together anyway.
+  source       RequestSource  @default(SERVER)
 
   @@index([at])
   @@index([channel, at])
