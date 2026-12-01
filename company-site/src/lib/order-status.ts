@@ -116,3 +116,54 @@ export const ORDER_STATUS_COLORS: Readonly<Record<OrderStatus, string>> = {
  * carrier API was unavailable, so admins can see shipping is still owed.
  */
 export const SHIPPING_PENDING_QUOTE = "PENDING_QUOTE";
+
+/**
+ * Fulfilment hold: why this order must not be despatched yet.
+ *
+ * `SHIPPING_PENDING_QUOTE` has always been a label. Checkout sets it when the
+ * carrier could not be reached, takes the order anyway so the sale is not
+ * lost, and records that shipping is still owed — but nothing stopped an
+ * admin moving that order straight to SHIPPED, despatching goods whose
+ * carriage was never priced or charged (AUDIT H52 / A7).
+ *
+ * Invoicing made that worse rather than better. An invoiced order ships
+ * before payment by design, so the moment of despatch is the last point at
+ * which anything can be checked at all.
+ *
+ * Returns a human reason, or null when the order is fit to ship. Kept here,
+ * beside the transition table, so the API and the admin screen cannot
+ * disagree about what "fit to ship" means.
+ */
+export interface ShippingHoldSource {
+  shippingMethod: string | null;
+  shippingCost: number;
+}
+
+export function shippingHoldReason(
+  order: ShippingHoldSource
+): string | null {
+  if (order.shippingMethod === SHIPPING_PENDING_QUOTE) {
+    return (
+      "Shipping was never priced for this order — the carrier was unreachable " +
+      "at checkout, so nothing was charged for carriage. Record the shipping " +
+      "actually arranged before despatching."
+    );
+  }
+  return null;
+}
+
+/** True when the order may not move to SHIPPED yet. */
+export function isHeldFromShipping(order: ShippingHoldSource): boolean {
+  return shippingHoldReason(order) !== null;
+}
+
+/**
+ * Statuses the hold applies to.
+ *
+ * Only despatch is blocked. An order can still be picked and packed
+ * (PROCESSING) or cancelled while shipping is being sorted out; it is handing
+ * the parcel to a carrier that must not happen.
+ */
+export function holdBlocksTransition(to: OrderStatus): boolean {
+  return to === "SHIPPED" || to === "DELIVERED";
+}

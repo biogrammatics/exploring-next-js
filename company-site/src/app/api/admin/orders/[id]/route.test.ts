@@ -8,6 +8,7 @@ vi.mock("@/lib/db", () => ({
 import { GET, PATCH } from "./route";
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/db";
+import { SHIPPING_PENDING_QUOTE } from "@/lib/order-status";
 import {
   adminSession,
   makeSession,
@@ -38,6 +39,8 @@ beforeEach(() => {
   vi.mocked(prisma.order.findUnique).mockResolvedValue({
     id: ORDER_ID,
     status: "PAID",
+    shippingMethod: "FedEx Ground®",
+    shippingCost: 2000,
     items: [],
     vectorOrderItems: [],
     strainOrderItems: [],
@@ -209,5 +212,67 @@ describe("GET /api/admin/orders/[id]", () => {
     vi.mocked(auth).mockResolvedValue(adminSession as never);
     vi.mocked(prisma.order.findUnique).mockResolvedValue(null as never);
     expect((await get()).status).toBe(404);
+  });
+});
+
+describe("fulfilment hold before despatch (H52)", () => {
+  const held = {
+    id: ORDER_ID,
+    status: "PAID",
+    shippingMethod: SHIPPING_PENDING_QUOTE,
+    shippingCost: 0,
+    items: [],
+    vectorOrderItems: [],
+    strainOrderItems: [],
+  };
+
+  beforeEach(() => {
+    vi.mocked(auth).mockResolvedValue(adminSession as never);
+  });
+
+  it("refuses to despatch an order whose shipping was never priced", async () => {
+    vi.mocked(prisma.order.findUnique).mockResolvedValue(held as never);
+    const res = await patch({ status: "SHIPPED" });
+    expect(res.status).toBe(409);
+    expect((await res.json()).code).toBe("SHIPPING_HOLD");
+  });
+
+  it("writes nothing when the hold refuses the transition", async () => {
+    // The whole point: the label used to allow the write to go through.
+    vi.mocked(prisma.order.findUnique).mockResolvedValue(held as never);
+    await patch({ status: "SHIPPED" });
+    expect(prisma.order.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("explains why, rather than returning a bare refusal", async () => {
+    vi.mocked(prisma.order.findUnique).mockResolvedValue(held as never);
+    const body = await (await patch({ status: "SHIPPED" })).json();
+    expect(body.error).toMatch(/never priced/i);
+  });
+
+  it("still allows picking and packing while shipping is sorted out", async () => {
+    vi.mocked(prisma.order.findUnique).mockResolvedValue(held as never);
+    const res = await patch({ status: "PROCESSING" });
+    expect(res.status).toBe(200);
+  });
+
+  it("still allows cancelling a held order", async () => {
+    vi.mocked(prisma.order.findUnique).mockResolvedValue(held as never);
+    expect((await patch({ status: "CANCELLED" })).status).toBe(200);
+  });
+
+  it("despatches normally once shipping is recorded", async () => {
+    // Default fixture has a real service and a real cost.
+    const res = await patch({ status: "SHIPPED" });
+    expect(res.status).toBe(200);
+    expect(prisma.order.updateMany).toHaveBeenCalled();
+  });
+
+  it("holds an invoiced order too, which ships before payment", async () => {
+    vi.mocked(prisma.order.findUnique).mockResolvedValue(
+      { ...held, status: "INVOICED" } as never
+    );
+    const res = await patch({ status: "SHIPPED" });
+    expect(res.status).toBe(409);
   });
 });

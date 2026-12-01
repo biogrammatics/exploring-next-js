@@ -2,7 +2,11 @@ import { NextRequest, NextResponse } from "next/server";
 import { requireAdmin } from "@/lib/auth-guards";
 import { prisma } from "@/lib/db";
 import { orderLineInclude } from "@/lib/order-lines";
-import { canAdminTransition } from "@/lib/order-status";
+import {
+  canAdminTransition,
+  holdBlocksTransition,
+  shippingHoldReason,
+} from "@/lib/order-status";
 import { formatZodError, updateOrderStatusSchema } from "@/lib/validations";
 
 type RouteParams = { params: Promise<{ id: string }> };
@@ -48,7 +52,12 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
 
   const current = await prisma.order.findUnique({
     where: { id },
-    select: { id: true, status: true },
+    select: {
+      id: true,
+      status: true,
+      shippingMethod: true,
+      shippingCost: true,
+    },
   });
   if (!current) {
     return NextResponse.json({ error: "Order not found" }, { status: 404 });
@@ -61,6 +70,20 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
       { error: `Cannot change status from ${current.status} to ${next}` },
       { status: 400 }
     );
+  }
+
+  // Fulfilment hold. The transition table says an admin MAY move a paid or
+  // invoiced order to SHIPPED; this says whether this particular order is fit
+  // to be despatched. Enforced server-side because the admin screen can be
+  // stale, out of date, or simply bypassed (AUDIT H52 / A7).
+  if (holdBlocksTransition(next)) {
+    const hold = shippingHoldReason(current);
+    if (hold) {
+      return NextResponse.json(
+        { error: hold, code: "SHIPPING_HOLD" },
+        { status: 409 }
+      );
+    }
   }
 
   // Conditional write: the transition was validated against `current.status`,

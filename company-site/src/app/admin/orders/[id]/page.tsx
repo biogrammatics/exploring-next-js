@@ -4,6 +4,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { OrderStatusForm } from "./order-status-form";
 import { InvoicePanel } from "./invoice-panel";
+import { ShippingHoldPanel } from "./shipping-hold-panel";
 import { orderLineInclude, flattenOrderLines } from "@/lib/order-lines";
 import {
   ORDER_STATUS_COLORS,
@@ -113,11 +114,12 @@ export default async function AdminOrderDetailPage({
       </div>
 
       {shippingPending && (
-        <div className="mb-8 border border-red-200 bg-red-50 text-red-800 rounded-lg p-4 text-sm">
-          The carrier rate service was unavailable when this order was placed.
-          The customer was charged {formatPrice(order.subtotal)} for products
-          only; shipping must be quoted and invoiced separately.
-        </div>
+        <ShippingHoldPanel
+          orderId={order.id}
+          orderNumber={order.orderNumber}
+          status={order.status}
+          total={order.total}
+        />
       )}
 
       <div className="grid gap-6 md:grid-cols-2 mb-8">
