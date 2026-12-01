@@ -1,4 +1,5 @@
 import { Resend } from "resend";
+import { formatUsd } from "@/lib/money";
 
 /**
  * Tells the team that an order is waiting to be billed on terms.
@@ -26,9 +27,8 @@ export interface InvoiceRequestedInput {
   failed?: boolean;
 }
 
-export function formatUsd(cents: number): string {
-  return `$${(cents / 100).toFixed(2)}`;
-}
+// formatUsd now lives in @/lib/money, so the invoice alert and the customer's
+// confirmation cannot disagree about how a price is written.
 
 export async function notifyInvoiceRequested(
   input: InvoiceRequestedInput

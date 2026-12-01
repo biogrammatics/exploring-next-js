@@ -8,6 +8,7 @@ import { isStrainPurchasable, isVectorPurchasable } from "@/lib/visibility";
 import { isValidEmail, normalizeEmail } from "@/lib/identity";
 import { issueInvoiceForOrder } from "@/lib/invoicing";
 import { notifyInvoiceRequested } from "@/lib/invoice-notification";
+import { sendOrderConfirmation } from "@/lib/order-notification";
 
 const MAX_QUANTITY_PER_ITEM = 1000;
 
@@ -405,6 +406,9 @@ export async function POST(request: NextRequest) {
     if (payByInvoice) {
       try {
         const result = await issueInvoiceForOrder(order.id);
+        // The order is real now — invoiced, and being prepared. Best-effort,
+        // so a mail failure cannot undo an invoice Stripe has already sent.
+        await sendOrderConfirmation(order.id);
         return NextResponse.json({
           paymentMethod: "invoice",
           status: "INVOICED",

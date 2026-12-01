@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { stripe } from "@/lib/stripe";
 import { normalizeEmail } from "@/lib/identity";
+import { sendOrderConfirmation } from "@/lib/order-notification";
 import { Prisma } from "@/generated/prisma/client";
 import Stripe from "stripe";
 
@@ -12,16 +13,19 @@ type Tx = Prisma.TransactionClient;
  * `checkout.session.completed` (card) and the delayed
  * `checkout.session.async_payment_succeeded` (ACH, etc.) events.
  */
-async function handlePaidSession(tx: Tx, session: Stripe.Checkout.Session) {
+async function handlePaidSession(
+  tx: Tx,
+  session: Stripe.Checkout.Session
+): Promise<string | null> {
   // Do not fulfill until payment actually succeeded. For asynchronous payment
   // methods, `checkout.session.completed` arrives with payment_status "unpaid"
   // and fulfillment happens later on async_payment_succeeded.
   if (session.payment_status !== "paid") {
-    return;
+    return null;
   }
 
   const orderId = session.metadata?.orderId;
-  if (!orderId) return;
+  if (!orderId) return null;
 
   const createAccount = session.metadata?.createAccount === "true";
   // Normalize before any User lookup/creation so a mixed-case address from
@@ -80,7 +84,7 @@ async function handlePaidSession(tx: Tx, session: Stripe.Checkout.Session) {
   // Conditional transition: only a still-PENDING order becomes PAID. This keeps
   // a replayed or out-of-order event from resurrecting an order that was already
   // cancelled, refunded, or advanced past PAID.
-  await tx.order.updateMany({
+  const { count } = await tx.order.updateMany({
     where: { id: orderId, status: "PENDING" },
     data: {
       status: "PAID",
@@ -90,6 +94,10 @@ async function handlePaidSession(tx: Tx, session: Stripe.Checkout.Session) {
       ...(paymentIntentId && { stripePaymentIntentId: paymentIntentId }),
     },
   });
+
+  // Only a real PENDING -> PAID transition earns a confirmation. A replayed
+  // or out-of-order event updates nothing and must not send a second one.
+  return count === 1 ? orderId : null;
 }
 
 /** A checkout session expired without payment — cancel the pending order. */
@@ -215,13 +223,26 @@ async function handleInvoiceClosed(tx: Tx, invoice: Stripe.Invoice) {
   });
 }
 
-/** Route a verified Stripe event to the appropriate handler. */
-async function dispatchEvent(tx: Tx, event: Stripe.Event) {
+/**
+ * Route a verified Stripe event to the appropriate handler.
+ *
+ * Returns the id of an order that just became PAID, if any, so the caller can
+ * send its confirmation AFTER the transaction commits. Sending inside the
+ * transaction would hold a database connection open across a network call to
+ * the mail provider, and a slow or failing send would roll back a payment we
+ * have already taken.
+ */
+async function dispatchEvent(
+  tx: Tx,
+  event: Stripe.Event
+): Promise<string | null> {
   switch (event.type) {
     case "checkout.session.completed":
     case "checkout.session.async_payment_succeeded":
-      await handlePaidSession(tx, event.data.object as Stripe.Checkout.Session);
-      break;
+      return handlePaidSession(
+        tx,
+        event.data.object as Stripe.Checkout.Session
+      );
     case "checkout.session.async_payment_failed":
       await handleAsyncPaymentFailed(
         tx,
@@ -258,6 +279,7 @@ async function dispatchEvent(tx: Tx, event: Stripe.Event) {
       // retrying them.
       break;
   }
+  return null;
 }
 
 /**
@@ -296,12 +318,17 @@ export async function POST(request: NextRequest) {
     // Idempotency + atomicity: record the event id and apply its side effects
     // in one transaction. A replayed event fails the unique insert (P2002); a
     // failed handler rolls back the ledger entry so Stripe's retry can reprocess.
-    await prisma.$transaction(async (tx) => {
+    const paidOrderId = await prisma.$transaction(async (tx) => {
       await tx.processedWebhookEvent.create({
         data: { id: event.id, type: event.type },
       });
-      await dispatchEvent(tx, event);
+      return dispatchEvent(tx, event);
     });
+
+    // After the commit, and best-effort: the payment is already recorded, so a
+    // mail failure must not turn a successful webhook into a 500 that Stripe
+    // would then retry against an order it has already settled.
+    if (paidOrderId) await sendOrderConfirmation(paidOrderId);
   } catch (err) {
     if (isLedgerDuplicate(err)) {
       // Already processed — acknowledge so Stripe stops retrying.
