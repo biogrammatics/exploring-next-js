@@ -41,9 +41,16 @@ model User {
   // Twist Bioscience integration
   twistUsername String?
 
-  // Invoicing / credit terms. `invoicingEnabled` is a credit decision an admin
-  // makes once per customer; it is never self-service. billingContactEmail
-  // routes the invoice to accounts payable rather than to the scientist.
+  // UNUSED. Any customer may ask to be invoiced, so there is no approval gate
+  // and nothing reads `invoicingEnabled`, `paymentTermsDays`,
+  // `invoicingApprovedAt` or `invoicingApprovedById`.
+  //
+  // They are left in place rather than dropped because the Render pre-deploy
+  // runs `prisma db push` WITHOUT `--accept-data-loss`, so a column drop fails
+  // the deploy. Remove them when migrations are baselined (AUDIT C4 / A6).
+  //
+  // `billingContactEmail` IS still read: it is the remembered default for a
+  // signed-in customer, below the per-order address on the Order row.
   invoicingEnabled      Boolean   @default(false)
   paymentTermsDays      Int?
   invoicingApprovedAt   DateTime?
@@ -683,8 +690,13 @@ model Order {
   // poNumber is the customer's purchase order, printed on the Stripe invoice.
   poNumber         String?
   paymentTermsDays Int?
-  invoiceSentAt    DateTime?
-  invoiceDueAt     DateTime?
+
+  // Where this invoice should be sent, when the customer asked for it to go
+  // somewhere other than the ordering address (accounts payable). Per-order,
+  // not per-account: a guest has no User row at all.
+  billingContactEmail String?
+  invoiceSentAt       DateTime?
+  invoiceDueAt        DateTime?
 
   // Totals (in cents)
   subtotal     Int

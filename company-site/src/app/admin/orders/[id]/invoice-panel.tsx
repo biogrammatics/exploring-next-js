@@ -34,11 +34,15 @@ function formatDate(date: Date | null) {
 }
 
 /**
- * Approving an invoice request, and the record of an invoice already sent.
+ * Retrying an invoice that did not go out, and the record of one that did.
  *
- * Kept apart from the status dropdown deliberately: approving does not relabel
- * a row, it emails a real bill to a customer and extends credit. It should
- * take a considered action, not a stray selection in a generic select.
+ * Invoices are raised automatically the moment an order is placed, so an order
+ * resting at INVOICE_REQUESTED means Stripe refused and nobody has been
+ * billed. This is a recovery surface, not an approval queue.
+ *
+ * Kept apart from the status dropdown deliberately: sending emails a real bill
+ * to a customer, which should take a considered action rather than a stray
+ * selection in a generic select.
  */
 export function InvoicePanel({
   orderId,
@@ -126,11 +130,12 @@ export function InvoicePanel({
 
   return (
     <section className="bg-white border rounded-lg p-6 mb-6 border-amber-300 bg-amber-50/40">
-      <h2 className="text-lg font-semibold">Invoice requested</h2>
+      <h2 className="text-lg font-semibold">Invoice not sent</h2>
       <p className="mt-1 mb-4 text-sm text-gray-700">
-        This customer asked to be invoiced. Sending the invoice ships the goods
-        on credit: {orderNumber} becomes <strong>Invoiced</strong>, and the
-        customer&rsquo;s file downloads unlock before payment arrives.
+        This customer asked to be invoiced, but the invoice could not be raised
+        when the order was placed, so <strong>nobody has been billed</strong>.
+        The order is captured and nothing was charged. Sending it here puts{" "}
+        {orderNumber} into <strong>Invoiced</strong> and releases the goods.
       </p>
 
       <div className="grid gap-4 sm:grid-cols-2 mb-4">
@@ -171,9 +176,7 @@ export function InvoicePanel({
             placeholder="30"
             className="w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm disabled:opacity-50"
           />
-          <p className="mt-1 text-xs text-gray-500">
-            Defaults to the account&rsquo;s terms, then to Net 30.
-          </p>
+          <p className="mt-1 text-xs text-gray-500">Defaults to Net 30.</p>
         </div>
       </div>
 
@@ -183,7 +186,7 @@ export function InvoicePanel({
         disabled={sending}
         className="rounded-md bg-gray-900 px-4 py-2 text-sm text-white disabled:opacity-40"
       >
-        {sending ? "Sending…" : "Approve and send invoice"}
+        {sending ? "Sending…" : "Send invoice now"}
       </button>
 
       {error && (

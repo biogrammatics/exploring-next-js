@@ -97,18 +97,38 @@ describe("resolveTermsDays", () => {
 });
 
 describe("resolveInvoiceEmail", () => {
-  it("sends to accounts payable when the account names one", () => {
-    expect(resolveInvoiceEmail("scientist@lab.edu", "ap@lab.edu")).toBe("ap@lab.edu");
+  const ORDER = "scientist@lab.edu";
+
+  it("prefers the address given for this order", async () => {
+    expect(resolveInvoiceEmail(ORDER, "ap@lab.edu", "old-ap@lab.edu")).toBe(
+      "ap@lab.edu"
+    );
   });
 
-  it("falls back to the ordering address", () => {
-    expect(resolveInvoiceEmail("scientist@lab.edu", null)).toBe("scientist@lab.edu");
-    expect(resolveInvoiceEmail("scientist@lab.edu", "   ")).toBe("scientist@lab.edu");
+  it("falls back to the address remembered on the account", () => {
+    expect(resolveInvoiceEmail(ORDER, null, "ap@lab.edu")).toBe("ap@lab.edu");
+  });
+
+  it("falls back to the ordering address when neither is set", () => {
+    expect(resolveInvoiceEmail(ORDER, null, null)).toBe(ORDER);
+    expect(resolveInvoiceEmail(ORDER, "  ", "  ")).toBe(ORDER);
+  });
+
+  it("works for a guest, who has no account level at all", () => {
+    // The middle level is simply absent rather than a special case.
+    expect(resolveInvoiceEmail(ORDER, "ap@lab.edu")).toBe("ap@lab.edu");
+    expect(resolveInvoiceEmail(ORDER, null)).toBe(ORDER);
   });
 
   it("normalizes, so Stripe does not accumulate case variants of one payer", () => {
     expect(resolveInvoiceEmail("X@LAB.EDU", null)).toBe("x@lab.edu");
-    expect(resolveInvoiceEmail("a@b.com", "  AP@Lab.EDU ")).toBe("ap@lab.edu");
+    expect(resolveInvoiceEmail(ORDER, "  AP@Lab.EDU ")).toBe("ap@lab.edu");
+  });
+
+  it("returns exactly one address \u2014 Stripe bills one customer record", () => {
+    const result = resolveInvoiceEmail(ORDER, "ap@lab.edu", "other@lab.edu");
+    expect(result).not.toContain(",");
+    expect(result).toBe("ap@lab.edu");
   });
 });
 

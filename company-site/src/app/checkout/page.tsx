@@ -32,11 +32,10 @@ export default function CheckoutPage() {
   const [loading, setLoading] = useState(false);
   const [createAccount, setCreateAccount] = useState(false);
   const [smsOptIn, setSmsOptIn] = useState(false);
-  // The client never learns whether this account is approved for terms: it
-  // only asks to be invoiced, and the server decides whether to bill now or
-  // park the order for approval. Nothing about the credit decision is
-  // exposed to the browser.
   const [paymentMethod, setPaymentMethod] = useState<"card" | "invoice">("card");
+  // Optional: send the invoice somewhere other than the ordering address,
+  // which for an institutional buyer is usually accounts payable.
+  const [billingContactEmail, setBillingContactEmail] = useState("");
 
   const [address, setAddress] = useState<ShippingAddress>({
     name: "",
@@ -180,6 +179,8 @@ export default function CheckoutPage() {
           createAccount: !session && createAccount,
           smsOptIn,
           paymentMethod,
+          billingContactEmail:
+            paymentMethod === "invoice" ? billingContactEmail : null,
         }),
       });
 
@@ -613,8 +614,7 @@ export default function CheckoutPage() {
                       </span>
                     </div>
                   </div>
-                  {session && (
-                    <fieldset className="border-t border-gray-200 pt-4 mb-4">
+                  <fieldset className="border-t border-gray-200 pt-4 mb-4">
                       <legend className="sr-only">Payment method</legend>
                       <p className="text-sm font-medium text-gray-800 mb-2">
                         How would you like to pay?
@@ -646,12 +646,41 @@ export default function CheckoutPage() {
                         <span className="text-sm text-gray-700">
                           <span className="font-medium">Request an invoice</span>
                           <br />
-                          For purchase orders and accounts paying on terms. We
-                          email an invoice you can pay by card or bank transfer.
+                          For purchase orders and accounts paying on terms.
+                          We email a Net 30 invoice as soon as you place the
+                          order, payable by card or bank transfer. Your order
+                          ships straight away.
                         </span>
                       </label>
+
+                      {paymentMethod === "invoice" && (
+                        <div className="mt-3 pl-6">
+                          <label
+                            htmlFor="billing-contact-email"
+                            className="block text-sm font-medium text-gray-800 mb-1"
+                          >
+                            Send the invoice to a different address?{" "}
+                            <span className="font-normal text-gray-500">
+                              (optional)
+                            </span>
+                          </label>
+                          <input
+                            id="billing-contact-email"
+                            type="email"
+                            value={billingContactEmail}
+                            onChange={(e) =>
+                              setBillingContactEmail(e.target.value)
+                            }
+                            placeholder={address.email || "accounts@example.edu"}
+                            className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm"
+                          />
+                          <p className="mt-1 text-xs text-gray-500">
+                            For accounts payable or a purchasing department.
+                            Leave blank to send it to {address.email || "you"}.
+                          </p>
+                        </div>
+                      )}
                     </fieldset>
-                  )}
                   <button
                     type="submit"
                     disabled={loading || (!selectedRate && !ratesFallback)}

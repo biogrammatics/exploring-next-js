@@ -41,13 +41,21 @@ interface ShippingRateInfo {
 export async function POST(request: NextRequest) {
   try {
     const session = await auth();
-    const { items, shipping, shippingRate, createAccount, paymentMethod } =
+    const {
+      items,
+      shipping,
+      shippingRate,
+      createAccount,
+      paymentMethod,
+      billingContactEmail,
+    } =
       (await request.json()) as {
         items: CheckoutItem[];
         shipping?: ShippingAddress;
         shippingRate?: ShippingRateInfo | null;
         createAccount?: boolean;
         paymentMethod?: "card" | "invoice";
+        billingContactEmail?: string | null;
       };
 
     // "card" is the default, so an older client that sends no paymentMethod
@@ -60,15 +68,22 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Billing on terms means shipping goods before being paid, so it is only
-    // ever offered to an account we can hold responsible. A team login is
-    // allowed: session.user.id is the OWNER's id, so the credit decision and
-    // the billing contact both resolve to the account, not the colleague.
-    if (payByInvoice && !session?.user?.id) {
-      return NextResponse.json(
-        { error: "Please sign in to request an invoice." },
-        { status: 401 }
-      );
+    // Anyone may ask to be invoiced, signed in or not. There is no approval
+    // gate: this automates what the team already did by hand for whoever
+    // asked, rather than introducing a credit check that never existed.
+    //
+    // Optionally the invoice goes somewhere other than the ordering address
+    // (accounts payable). Validated here so a typo is caught at checkout
+    // rather than silently sending the bill into a void.
+    let invoiceEmail: string | null = null;
+    if (payByInvoice && billingContactEmail && billingContactEmail.trim()) {
+      if (!isValidEmail(billingContactEmail)) {
+        return NextResponse.json(
+          { error: "The billing email address is not valid." },
+          { status: 400 }
+        );
+      }
+      invoiceEmail = normalizeEmail(billingContactEmail);
     }
 
     if (!items || !Array.isArray(items) || items.length === 0) {
@@ -346,6 +361,7 @@ export async function POST(request: NextRequest) {
         // INVOICE_REQUESTED and only reach INVOICED once a real invoice has
         // been finalized and sent, so a failure here is always recoverable.
         status: payByInvoice ? "INVOICE_REQUESTED" : "PENDING",
+        billingContactEmail: invoiceEmail,
         subtotal,
         shippingCost: shippingCostCents,
         total: totalAmount,
@@ -385,34 +401,10 @@ export async function POST(request: NextRequest) {
 
     // ── Pay by invoice ─────────────────────────────────────────────────
     // No Checkout Session: the money is collected by a Stripe invoice on
-    // terms. An approved account is billed immediately; anyone else leaves a
-    // request for an admin to approve, which is also what grants them the
-    // flag for next time.
+    // Net 30, raised and sent the moment the order is placed.
     if (payByInvoice) {
-      const account = await prisma.user.findUnique({
-        where: { id: session!.user!.id },
-        select: { invoicingEnabled: true, paymentTermsDays: true },
-      });
-
-      if (!account?.invoicingEnabled) {
-        await notifyInvoiceRequested({
-          orderNumber: order.orderNumber,
-          orderId: order.id,
-          customerEmail,
-          total: totalAmount,
-        });
-        return NextResponse.json({
-          paymentMethod: "invoice",
-          status: "INVOICE_REQUESTED",
-          orderNumber: order.orderNumber,
-          url: `/checkout/success?order=${encodeURIComponent(order.orderNumber)}&invoice=requested`,
-        });
-      }
-
       try {
-        const result = await issueInvoiceForOrder(order.id, {
-          termsDays: account.paymentTermsDays,
-        });
+        const result = await issueInvoiceForOrder(order.id);
         return NextResponse.json({
           paymentMethod: "invoice",
           status: "INVOICED",
@@ -421,9 +413,10 @@ export async function POST(request: NextRequest) {
           url: `/checkout/success?order=${encodeURIComponent(order.orderNumber)}&invoice=sent`,
         });
       } catch (error) {
-        // The order stays at INVOICE_REQUESTED, so nothing is lost and an
-        // admin can retry. Tell the customer their order was received rather
-        // than that payment failed — it has not been attempted.
+        // The order is captured and stays at INVOICE_REQUESTED, so nothing is
+        // lost and an admin can retry from the order page. Tell the customer
+        // their order was received rather than that payment failed — it has
+        // not been attempted.
         console.error(
           `[order ${order.orderNumber}] invoice could not be raised:`,
           error

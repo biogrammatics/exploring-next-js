@@ -91,19 +91,26 @@ export function resolveTermsDays(
 }
 
 /**
- * Where the invoice should go. Accounts payable if the account names one,
- * otherwise the address that placed the order — never both, because Stripe
- * bills one customer record and a second address would split the history.
+ * Where the invoice should go.
+ *
+ * Three levels, most specific first: the address this customer gave at
+ * checkout for this order, then the one remembered on their account, then the
+ * address that placed the order. A guest has no account, so the middle level
+ * is simply absent for them rather than being a special case.
+ *
+ * Only ever one address — Stripe bills a single customer record, and sending
+ * to two would split the payment history.
  */
 export function resolveInvoiceEmail(
   orderEmail: string,
-  billingContactEmail: string | null | undefined
+  orderBillingEmail: string | null | undefined,
+  accountBillingEmail?: string | null
 ): string {
-  return normalizeEmail(
-    billingContactEmail && billingContactEmail.trim()
-      ? billingContactEmail
-      : orderEmail
-  );
+  const chosen =
+    (orderBillingEmail && orderBillingEmail.trim()) ||
+    (accountBillingEmail && accountBillingEmail.trim()) ||
+    orderEmail;
+  return normalizeEmail(chosen);
 }
 
 /** A purchase order number trimmed to what Stripe will actually print. */
@@ -154,12 +161,12 @@ export async function issueInvoiceForOrder(
 
   const email = resolveInvoiceEmail(
     order.customerEmail,
+    order.billingContactEmail,
     order.user?.billingContactEmail
   );
-  const termsDays = resolveTermsDays(
-    options.termsDays,
-    order.user?.paymentTermsDays
-  );
+  // Everyone is billed on the same terms; `options.termsDays` exists so an
+  // admin retrying a failed invoice can override for a one-off.
+  const termsDays = resolveTermsDays(options.termsDays, null);
   const poNumber = options.poNumber ?? order.poNumber;
 
   // Reuse the customer record when we have one, so a repeat buyer's invoices
