@@ -74,16 +74,113 @@ services:
         generateValue: true
       - key: RESEND_API_KEY
         sync: false
-      - key: STRIPE_SECRET_KEY
-        sync: false
-      - key: STRIPE_PUBLISHABLE_KEY
-        sync: false
-      - key: STRIPE_WEBHOOK_SECRET
-        sync: false
       - key: ADMIN_EMAIL
         value: tom.chappell@biogrammatics.com
       - key: EMAIL_FROM
         value: BioGrammatics <noreply@links.biogrammatics.com>
+
+      # ── Payments ──────────────────────────────────────────────────────
+      # STRIPE_PUBLISHABLE_KEY was declared here and is read by no code:
+      # checkout redirects to Stripe's hosted page using the URL the server
+      # returns, so the browser never needs a publishable key. Removed rather
+      # than left as a knob that does nothing. If a client-side Stripe
+      # integration is ever added it must be NEXT_PUBLIC_-prefixed to reach
+      # the browser at all.
+      - key: STRIPE_SECRET_KEY
+        sync: false
+      # Was declared but never set in the dashboard, so webhook signature
+      # verification threw on every delivery and the route answered 400 to all
+      # of them: no order has ever reached PAID on its own. Comes from the
+      # Stripe dashboard's webhook endpoint for this host, not from the API
+      # keys page. Without it, invoices send and then never settle.
+      - key: STRIPE_WEBHOOK_SECRET
+        sync: false
+
+      # ── Shipping ──────────────────────────────────────────────────────
+      # Never declared and never set. getQuotedRates then throws, checkout
+      # treats the carrier as unavailable, and EVERY order is created with $0
+      # shipping and the SHIPPING_PENDING_QUOTE sentinel — measured against a
+      # real Stripe invoice on 2026-12-01, which went out with no shipping
+      # line at all. The most expensive of the three missing variables.
+      # ShipStation V2 key: the bare key, not V1's "apiKey:apiSecret" pair.
+      - key: SHIPSTATION_API_KEY
+        sync: false
+
+      # ── Site identity ─────────────────────────────────────────────────
+      # NEXT_PUBLIC_BASE_URL was never declared, so Stripe's success_url was
+      # the string "undefined/checkout/success?..." — rejected as an invalid
+      # URL, which fails card checkout outright. NEXT_PUBLIC_ values are
+      # inlined at BUILD time, so this has to be present for the build, not
+      # just at runtime.
+      #
+      # NOTE: this is the third variable holding the same origin, alongside
+      # NEXTAUTH_URL and SITE_URL. All three must be flipped together at
+      # launch; miss one and the failure is silent and different in each case
+      # (sign-in links to the old host, Stripe returning to the old host, or
+      # robots/sitemap advertising the old host). Worth collapsing to one.
+      - key: NEXT_PUBLIC_BASE_URL
+        value: https://beta.biogrammatics.com
+      # Canonical origin and indexing switch, read by app/robots.ts,
+      # app/sitemap.ts and the root layout's metadata. Indexing is off here
+      # deliberately: until the beta replaces the Wix site it is a staging
+      # copy, and an indexed staging copy competes with production for the
+      # queries production needs to win. Only the exact string "true" enables
+      # it, so this explicit "false" and an unset variable behave identically.
+      - key: SITE_URL
+        value: https://beta.biogrammatics.com
+      - key: SITE_INDEXABLE
+        value: "false"
+
+      # ── File delivery (S3) ────────────────────────────────────────────
+      # Set by hand in the dashboard and absent from this file, which is the
+      # reproducibility half of H39. sync: false keeps the dashboard values
+      # authoritative rather than overwriting them from here.
+      - key: AWS_ACCESS_KEY_ID
+        sync: false
+      - key: AWS_SECRET_ACCESS_KEY
+        sync: false
+      - key: AWS_REGION
+        sync: false
+      - key: AWS_S3_BUCKET
+        sync: false
+
+      # ── Twilio (admin SMS tooling) ────────────────────────────────────
+      - key: TWILIO_ACCOUNT_SID
+        sync: false
+      - key: TWILIO_AUTH_TOKEN
+        sync: false
+      - key: TWILIO_PHONE_NUMBER
+        sync: false
+
+      # ── Twist Bioscience (synthesis ordering) ─────────────────────────
+      - key: TWIST_API_BASE_URL
+        sync: false
+      - key: TWIST_API_EMAIL
+        sync: false
+      - key: TWIST_AUTH_TOKEN
+        sync: false
+      - key: TWIST_END_USER_TOKEN
+        sync: false
+      # The production Twist account is a separate credential set, read only
+      # when a caller asks for env "production" (lib/twist.ts envConfig). None
+      # of these is set today, so that path is unusable — declared so the file
+      # says so rather than leaving it to be discovered. The base URL and
+      # email fall back to defaults in code; the two tokens do not.
+      - key: TWIST_PROD_API_BASE_URL
+        sync: false
+      - key: TWIST_PROD_API_EMAIL
+        sync: false
+      - key: TWIST_PROD_AUTH_TOKEN
+        sync: false
+      - key: TWIST_PROD_END_USER_TOKEN
+        sync: false
+
+      # ── Optional ──────────────────────────────────────────────────────
+      # Consent-gated analytics. With this unset no property is configured,
+      # so no banner is shown and no script loads — which is the current
+      # state and what /cookies says. Declared so the knob is visible.
+      - key: NEXT_PUBLIC_GA_MEASUREMENT_ID
+        sync: false
 
   # Background worker for codon optimization jobs
   - type: worker
