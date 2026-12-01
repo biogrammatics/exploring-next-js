@@ -23,7 +23,18 @@ services:
     # Long-term fix is `prisma migrate deploy` after baselining migrations.
     preDeployCommand: npx prisma db push
     startCommand: npm start
-    healthCheckPath: /
+    # Not `/`. Render pings this every five seconds and will not let you change
+    # the interval, so whatever path is named here collects 17,280 requests a
+    # day. Pointed at the home page, the traffic log recorded every one of them
+    # as a human visit, because the prober's user-agent matches none of the bot
+    # tokens in lib/request-log.ts. `/api` is in PRIVATE_PATH_PREFIXES, so this
+    # path is excluded from the log by the rule that already exists.
+    #
+    # Only move this to a path that is already deployed and answering 200. The
+    # sync applies the setting while the previous instance is still serving;
+    # sixty consecutive seconds of 404s restarts it, and a build takes longer
+    # than that.
+    healthCheckPath: /api/health
     envVars:
       - key: NODE_VERSION
         value: "24"
