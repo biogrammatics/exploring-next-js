@@ -46,6 +46,17 @@ export default async function AdminOrderDetailPage({
   const lines = flattenOrderLines(order);
   const shippingPending = order.shippingMethod === SHIPPING_PENDING_QUOTE;
 
+  // Payment is tracked separately from fulfilment, because an order billed on
+  // terms is meant to ship before it is paid. `status` alone cannot tell a
+  // shipped-and-paid order from a shipped-and-unpaid one, which is the order
+  // an operator most needs to find (AUDIT H65).
+  const awaitingPayment =
+    order.paidAt === null &&
+    order.writtenOffAt === null &&
+    !["PENDING", "INVOICE_REQUESTED", "CANCELLED", "PAYMENT_FAILED"].includes(
+      order.status
+    );
+
   const formatPrice = (cents: number) => {
     return new Intl.NumberFormat("en-US", {
       style: "currency",
@@ -93,6 +104,24 @@ export default async function AdminOrderDetailPage({
             {shippingPending && (
               <span className="px-2 py-1 rounded text-xs font-semibold bg-red-100 text-red-800">
                 Shipping to be quoted
+              </span>
+            )}
+            {order.paidAt && (
+              <span className="px-2 py-1 rounded text-xs bg-green-100 text-green-800">
+                Paid{" "}
+                {new Intl.DateTimeFormat("en-US", { dateStyle: "medium" }).format(
+                  order.paidAt
+                )}
+              </span>
+            )}
+            {awaitingPayment && (
+              <span className="px-2 py-1 rounded text-xs font-semibold bg-amber-100 text-amber-800">
+                Awaiting payment
+              </span>
+            )}
+            {order.writtenOffAt && (
+              <span className="px-2 py-1 rounded text-xs font-semibold bg-red-100 text-red-800">
+                Written off unpaid
               </span>
             )}
           </div>

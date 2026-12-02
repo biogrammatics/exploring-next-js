@@ -96,6 +96,11 @@ async function handlePaidSession(
     data: {
       status: "PAID",
       orderedAt: new Date(),
+      // The card path pays and commits at the same moment, so paidAt and
+      // orderedAt coincide here. It is stamped all the same, so "is this
+      // order paid?" has one answer for both payment methods rather than
+      // meaning `status === "PAID"` for cards and something else for terms.
+      paidAt: new Date(),
       ...(customerEmail && { customerEmail }),
       ...(userId && { userId }),
       ...(paymentIntentId && { stripePaymentIntentId: paymentIntentId }),
@@ -181,6 +186,38 @@ async function handleDisputeCreated(tx: Tx, dispute: Stripe.Dispute) {
  */
 async function handleInvoicePaid(tx: Tx, invoice: Stripe.Invoice) {
   if (!invoice.id) return;
+
+  // Record the money FIRST, against the invoice alone and whatever state
+  // fulfilment has reached. This used to be a single update gated on
+  // status IN (INVOICED, PAYMENT_FAILED), which meant an order an admin had
+  // already moved to PROCESSING or SHIPPED matched nothing — and because the
+  // event was still written to the ledger, the payment could never be
+  // retried. Terms orders are MEANT to ship before they are paid, so that
+  // was the normal path, not an edge case (AUDIT H65).
+  // Stripe 20 moved the payment intent off Invoice: it now hangs off the
+  // invoice's payments list. Take the first one that carries an id, which for
+  // a normally-settled invoice is the charge that paid it. An invoice paid
+  // out of band (a cheque marked paid in the dashboard) has no payment intent
+  // at all, which is why this is optional rather than required.
+  const paymentIntentId =
+    invoice.payments?.data
+      .map((p) => p.payment?.payment_intent)
+      .find((pi): pi is string => typeof pi === "string") ?? null;
+
+  await tx.order.updateMany({
+    where: { stripeInvoiceId: invoice.id, paidAt: null },
+    data: {
+      paidAt: new Date(),
+      // Without this, a later charge.refunded or dispute on an
+      // invoice-paid order matches no row: those handlers find orders by
+      // payment intent, and only the card path recorded one.
+      ...(paymentIntentId ? { stripePaymentIntentId: paymentIntentId } : {}),
+    },
+  });
+
+  // Then advance the lifecycle, but only from a state that has not moved on.
+  // A SHIPPED order stays SHIPPED: it is now shipped AND paid, which paidAt
+  // records. Rewriting it to PAID would walk fulfilment backwards.
   await tx.order.updateMany({
     where: {
       stripeInvoiceId: invoice.id,
@@ -193,8 +230,11 @@ async function handleInvoicePaid(tx: Tx, invoice: Stripe.Invoice) {
 /** A payment attempt against an invoice failed. Recoverable, not terminal. */
 async function handleInvoicePaymentFailed(tx: Tx, invoice: Stripe.Invoice) {
   if (!invoice.id) return;
+  // Only an order still awaiting payment moves to PAYMENT_FAILED. One that
+  // has shipped is not pulled backwards by a bounced attempt; it is simply
+  // still unpaid, which paidAt: null already says.
   await tx.order.updateMany({
-    where: { stripeInvoiceId: invoice.id, status: "INVOICED" },
+    where: { stripeInvoiceId: invoice.id, status: "INVOICED", paidAt: null },
     data: { status: "PAYMENT_FAILED" },
   });
 }
@@ -223,6 +263,17 @@ async function handleInvoiceFinalized(tx: Tx, invoice: Stripe.Invoice) {
  */
 async function handleInvoiceClosed(tx: Tx, invoice: Stripe.Invoice) {
   if (!invoice.id) return;
+
+  // Stamp the write-off against any unpaid order on this invoice, including
+  // one that has already shipped. Those stay SHIPPED — the goods are gone and
+  // pretending otherwise helps nobody — but writtenOffAt makes a
+  // shipped-and-written-off order findable, which is the one an operator
+  // most needs to see.
+  await tx.order.updateMany({
+    where: { stripeInvoiceId: invoice.id, paidAt: null, writtenOffAt: null },
+    data: { writtenOffAt: new Date() },
+  });
+
   await tx.order.updateMany({
     where: {
       stripeInvoiceId: invoice.id,

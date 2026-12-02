@@ -721,6 +721,22 @@ model Order {
   invoiceSentAt       DateTime?
   invoiceDueAt        DateTime?
 
+  /// When the money actually arrived, independent of where fulfilment has
+  /// got to. `status` conflates the two, and an order billed on terms is
+  /// MEANT to ship before it is paid — so once an admin moved it to
+  /// PROCESSING or SHIPPED, `invoice.paid` matched no row, the event was
+  /// written to the ledger, and the payment was never recorded anywhere.
+  /// A shipped-and-paid order was indistinguishable from a shipped-and-unpaid
+  /// one (AUDIT H65).
+  ///
+  /// Written only by the Stripe webhook. Null means unpaid, which for an
+  /// INVOICED order is the normal state until the customer pays.
+  paidAt              DateTime?
+
+  /// Set when an invoice was voided or written off without payment. Keeps a
+  /// closed-unpaid order distinguishable from one cancelled before billing.
+  writtenOffAt        DateTime?
+
   // Totals (in cents)
   subtotal     Int
   shippingCost Int @default(0)

@@ -317,6 +317,65 @@ describe("stripe webhook: invoice events", () => {
     data: { object: { id: "in_123", ...invoice } },
   });
 
+  /**
+   * AUDIT H65. Terms orders are meant to ship before they are paid, so the
+   * old single update gated on status IN (INVOICED, PAYMENT_FAILED) matched
+   * nothing once an admin had moved the order on — and the event was still
+   * written to the ledger, so it could never be retried. The payment is now
+   * recorded against the invoice alone, and the lifecycle advances
+   * separately.
+   */
+  it("records payment against the invoice regardless of where fulfilment has got to", async () => {
+    stubEvent(invoiceEvent("invoice.paid", {}));
+    await POST(makeRequest());
+
+    const calls = vi.mocked(tx.order.updateMany).mock.calls.map(
+      (c) => c[0] as { where: Record<string, unknown>; data: Record<string, unknown> }
+    );
+    const payment = calls.find((c) => "paidAt" in c.data);
+    expect(payment).toBeDefined();
+    // No status in the guard: a SHIPPED order is matched too.
+    expect(payment!.where).toEqual({ stripeInvoiceId: "in_123", paidAt: null });
+    expect(payment!.data.paidAt).toBeInstanceOf(Date);
+  });
+
+  it("does not walk fulfilment backwards when a shipped order is paid", async () => {
+    stubEvent(invoiceEvent("invoice.paid", {}));
+    await POST(makeRequest());
+
+    const calls = vi.mocked(tx.order.updateMany).mock.calls.map(
+      (c) => c[0] as { where: Record<string, unknown>; data: Record<string, unknown> }
+    );
+    const advance = calls.find((c) => c.data.status === "PAID");
+    // Only an order still awaiting payment is moved to PAID; SHIPPED stays
+    // SHIPPED and is now shipped AND paid, which paidAt records.
+    expect(advance!.where.status).toEqual({ in: ["INVOICED", "PAYMENT_FAILED"] });
+  });
+
+  it("only records the payment once, so a replay cannot restamp paidAt", async () => {
+    stubEvent(invoiceEvent("invoice.paid", {}));
+    await POST(makeRequest());
+    const calls = vi.mocked(tx.order.updateMany).mock.calls.map(
+      (c) => c[0] as { where: Record<string, unknown> }
+    );
+    expect(calls.find((c) => "paidAt" in c.where)!.where.paidAt).toBeNull();
+  });
+
+  it("marks an unpaid invoice that was voided or written off", async () => {
+    stubEvent(invoiceEvent("invoice.marked_uncollectible", {}));
+    await POST(makeRequest());
+    const calls = vi.mocked(tx.order.updateMany).mock.calls.map(
+      (c) => c[0] as { where: Record<string, unknown>; data: Record<string, unknown> }
+    );
+    const writeOff = calls.find((c) => "writtenOffAt" in c.data);
+    expect(writeOff).toBeDefined();
+    expect(writeOff!.where).toEqual({
+      stripeInvoiceId: "in_123",
+      paidAt: null,
+      writtenOffAt: null,
+    });
+  });
+
   it("settles an invoiced order on invoice.paid", async () => {
     stubEvent(invoiceEvent("invoice.paid", {}));
     const res = await POST(makeRequest());
@@ -347,7 +406,13 @@ describe("stripe webhook: invoice events", () => {
     await POST(makeRequest());
 
     const { where, data } = lastUpdateManyArg();
-    expect(where).toEqual({ stripeInvoiceId: "in_123", status: "INVOICED" });
+    // paidAt: null is part of the guard now — a bounced attempt must not pull
+    // an order that has already been paid backwards (AUDIT H65).
+    expect(where).toEqual({
+      stripeInvoiceId: "in_123",
+      status: "INVOICED",
+      paidAt: null,
+    });
     expect(data).toEqual({ status: "PAYMENT_FAILED" });
   });
 
