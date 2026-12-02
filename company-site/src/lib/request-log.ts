@@ -45,6 +45,44 @@ export const MAX_USER_AGENT = 512;
 export const MAX_PATH = 512;
 export const MAX_REFERRER_HOST = 255;
 export const MAX_BOT_NAME = 64;
+/** Matches `RequestLog.method @db.VarChar(8)`. Node accepts longer methods. */
+export const MAX_METHOD = 8;
+
+/**
+ * How long the permanent daily rollup is kept.
+ *
+ * `RequestLog` was the only table being pruned. `DailyTraffic` is keyed on
+ * the requester-chosen path and `UserAgent` on the requester-chosen string,
+ * and neither was ever deleted — so a scanner sweeping random paths with
+ * random agents added permanent rows on the same small instance that serves
+ * checkout (AUDIT H66). Two years keeps year-on-year comparison and bounds
+ * the table.
+ */
+export const DAILY_TRAFFIC_RETENTION_DAYS = 730;
+
+/**
+ * The path recorded for a request that matched the scanner heuristics.
+ *
+ * Probe traffic is the main source of unbounded path cardinality: every sweep
+ * invents paths that will never be requested again, and each one became a
+ * permanent row. The count still matters — knowing how much of the traffic is
+ * scanners is useful — but which fake path each one guessed is not, so they
+ * all roll up under one key. Chosen to be impossible as a real request path.
+ */
+export const PROBE_PATH_SENTINEL = "(probe)";
+
+/**
+ * Strip characters a database column cannot hold and a log should not carry.
+ *
+ * Postgres rejects NUL in text outright, and the writer's flush is
+ * all-or-nothing, so a single `/\u0000` from the public beacon endpoint
+ * discarded the whole batch — including the crawler rows the feature exists
+ * to collect. Control characters are removed rather than escaped: none of
+ * them belongs in a path, a host or an agent string.
+ */
+export function stripControlChars(value: string): string {
+  return value.replace(/[\u0000-\u001f\u007f]/g, "");
+}
 
 /**
  * How long raw rows are kept. The permanent record is DailyTraffic; this is

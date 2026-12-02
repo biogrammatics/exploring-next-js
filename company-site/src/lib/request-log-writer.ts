@@ -3,7 +3,14 @@ import { prisma } from "@/lib/db";
 import {
   MAX_BOT_NAME,
   MAX_USER_AGENT,
+  MAX_PATH,
+  MAX_REFERRER_HOST,
   REQUEST_LOG_RETENTION_DAYS,
+  DAILY_TRAFFIC_RETENTION_DAYS,
+  PROBE_PATH_SENTINEL,
+  MAX_METHOD,
+  looksLikeProbe,
+  stripControlChars,
   type Classification,
 } from "@/lib/request-log";
 
@@ -159,6 +166,36 @@ async function resolveUserAgentIds(rows: PendingRow[]): Promise<void> {
  * treats NULLs in a key as distinct, so a null would make every upsert insert
  * a fresh row and the counter would never increment.
  */
+/**
+ * Clamp and clean one row so Postgres can hold every column.
+ *
+ * The flush is all-or-nothing, so one value the database rejects discarded up
+ * to five seconds of log. Two public inputs could produce one: a NUL byte
+ * through the beacon's path, and an HTTP method longer than the column's
+ * eight characters — Node accepts five such methods (AUDIT H66). Clamping
+ * here rather than at each call site means a column added later is covered by
+ * one change.
+ */
+function toRow(row: PendingRow): PendingRow {
+  const path = stripControlChars(row.path).slice(0, MAX_PATH) || "/";
+  return {
+    ...row,
+    method: stripControlChars(row.method).slice(0, MAX_METHOD),
+    // Scanner sweeps invent a path per request and each became a permanent
+    // rollup row. The count survives; the invented path does not.
+    path: looksLikeProbe(path) ? PROBE_PATH_SENTINEL : path,
+    referrerHost: row.referrerHost
+      ? stripControlChars(row.referrerHost).slice(0, MAX_REFERRER_HOST)
+      : null,
+    userAgent: row.userAgent
+      ? stripControlChars(row.userAgent).slice(0, MAX_USER_AGENT)
+      : null,
+    botName: row.botName
+      ? stripControlChars(row.botName).slice(0, MAX_BOT_NAME)
+      : null,
+  };
+}
+
 async function rollUp(rows: PendingRow[]): Promise<void> {
   const counters = new Map<string, { day: Date; channel: string; botName: string; path: string; count: number }>();
 
@@ -202,6 +239,19 @@ async function pruneIfDue(): Promise<void> {
 
   const cutoff = new Date(Date.now() - REQUEST_LOG_RETENTION_DAYS * DAY_MS);
   await prisma.requestLog.deleteMany({ where: { at: { lt: cutoff } } });
+
+  // DailyTraffic and UserAgent were never pruned at all, and both are keyed
+  // on values the requester chooses, so anyone could add permanent rows to
+  // the database that also serves checkout (AUDIT H66).
+  const dailyCutoff = new Date(
+    Date.now() - DAILY_TRAFFIC_RETENTION_DAYS * DAY_MS
+  );
+  await prisma.dailyTraffic.deleteMany({ where: { day: { lt: dailyCutoff } } });
+
+  // A user-agent row is worth keeping only while a raw row still points at
+  // it; the rollup stores botName, not the agent string. Deleting the
+  // unreferenced ones bounds a table whose key is an arbitrary client string.
+  await prisma.userAgent.deleteMany({ where: { requests: { none: {} } } });
 }
 
 export async function flush(): Promise<void> {
@@ -212,7 +262,9 @@ export async function flush(): Promise<void> {
   if (flushing || buffer.length === 0) return;
 
   flushing = true;
-  const batch = buffer;
+  // Normalise before anything touches the database: one value Postgres
+  // rejects would otherwise discard the whole batch (AUDIT H66).
+  const batch = buffer.map(toRow);
   buffer = [];
   const dropped = droppedSinceLastFlush;
   droppedSinceLastFlush = 0;

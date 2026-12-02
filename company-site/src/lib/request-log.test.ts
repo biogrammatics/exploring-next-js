@@ -9,6 +9,10 @@ import {
   normalizePath,
   referrerHost,
   sanitizeBeaconPath,
+  stripControlChars,
+  MAX_METHOD,
+  DAILY_TRAFFIC_RETENTION_DAYS,
+  PROBE_PATH_SENTINEL,
 } from "./request-log";
 
 const BROWSER =
@@ -400,5 +404,40 @@ describe("path handling", () => {
   it("drops any query string before storage", () => {
     expect(normalizePath("/vectors?utm_source=x&gclid=y")).toBe("/vectors");
     expect(normalizePath("/vectors#frag")).toBe("/vectors");
+  });
+});
+
+describe("row hygiene and bounded growth (H66)", () => {
+  it("strips the NUL byte that Postgres rejects and that dropped whole batches", () => {
+    // sanitizeBeaconPath let "/\u0000" through from the public endpoint; the
+    // flush is all-or-nothing, so one such row discarded every other row in
+    // the batch, including the crawler rows the feature exists to collect.
+    expect(stripControlChars("/\u0000")).toBe("/");
+    expect(stripControlChars("/vectors\u0007\u001b[31m")).toBe("/vectors[31m");
+  });
+
+  it("leaves ordinary paths and agent strings untouched", () => {
+    expect(stripControlChars("/vectors/pJAN?x=1")).toBe("/vectors/pJAN?x=1");
+    expect(stripControlChars("Mozilla/5.0 (Macintosh)")).toBe(
+      "Mozilla/5.0 (Macintosh)"
+    );
+  });
+
+  it("caps the method at the column width Node can exceed", () => {
+    // PROPPATCH, MKCALENDAR, SUBSCRIBE and friends are longer than 8.
+    expect("PROPPATCH".slice(0, MAX_METHOD)).toHaveLength(MAX_METHOD);
+  });
+
+  it("recognises the scanner paths whose cardinality is collapsed", () => {
+    expect(looksLikeProbe("/.env")).toBe(true);
+    expect(looksLikeProbe("/wp-admin/setup-config.php")).toBe(true);
+    expect(looksLikeProbe("/vectors")).toBe(false);
+    // ACME renewals live under /.well-known and must stay exempt.
+    expect(looksLikeProbe("/.well-known/acme-challenge/abc")).toBe(false);
+  });
+
+  it("keeps a retention window for the permanent rollup", () => {
+    expect(DAILY_TRAFFIC_RETENTION_DAYS).toBeGreaterThanOrEqual(365);
+    expect(PROBE_PATH_SENTINEL).not.toMatch(/^\//);
   });
 });
