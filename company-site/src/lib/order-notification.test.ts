@@ -181,3 +181,50 @@ describe("orderConfirmationEmail", () => {
     expect(orderConfirmationEmail(order()).text).toMatch(/reply/i);
   });
 });
+
+describe("order confirmation: customer text cannot inject markup (H64)", () => {
+  const hostile = {
+    orderNumber: "BG-1042",
+    status: "PAID" as const,
+    lines: [{ quantity: 1, name: '<img src=x onerror="alert(1)">', lineTotal: 10000 }],
+    subtotal: 10000,
+    shippingCost: 0,
+    taxAmount: 775,
+    total: 10775,
+    shippingMethod: '<script>evil()</script>',
+    shippingName: '<a href="https://evil.test">Pay your overdue balance here</a>',
+    shippingAddress1: "1 Lab Way",
+    shippingAddress2: null,
+    shippingCity: "Carlsbad",
+    shippingState: "CA",
+    shippingZip: "92008",
+    shippingCountry: "US",
+    paymentTermsDays: null,
+    invoiceDueAt: null,
+    poNumber: "<script>alert(1)</script>",
+  };
+
+  it("escapes a hostile shipping name instead of rendering a link", () => {
+    const { html } = orderConfirmationEmail(hostile as never);
+    expect(html).not.toContain("<a href=");
+    expect(html).toContain("&lt;a href=&quot;https://evil.test&quot;&gt;");
+  });
+
+  it("escapes a hostile PO number, product name and shipping method", () => {
+    const { html } = orderConfirmationEmail(hostile as never);
+    expect(html).not.toContain("<script>");
+    expect(html).not.toContain("<img src=x");
+    expect(html).toContain("&lt;script&gt;");
+  });
+
+  it("leaves the markup the template itself generates intact", () => {
+    const { html } = orderConfirmationEmail(hostile as never);
+    expect(html).toContain("<table");
+    expect(html).toContain("<strong>BG-1042</strong>");
+  });
+
+  it("does not escape the plain-text part, which is not markup", () => {
+    const { text } = orderConfirmationEmail(hostile as never);
+    expect(text).toContain("<script>alert(1)</script>");
+  });
+});

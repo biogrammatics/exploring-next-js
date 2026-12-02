@@ -1,5 +1,5 @@
-import { Resend } from "resend";
 import { formatUsd } from "@/lib/money";
+import { escapeHtml, sendEmail } from "@/lib/mailer";
 
 /**
  * Tells the team that an order is waiting to be billed on terms.
@@ -10,8 +10,6 @@ import { formatUsd } from "@/lib/money";
  * `src/lib/quote-notification.ts`, including constructing the Resend client
  * inside the function behind a key guard rather than at module scope (L27).
  */
-
-const FALLBACK_FROM = "BioGrammatics <noreply@links.biogrammatics.com>";
 
 export interface InvoiceRequestedInput {
   orderNumber: string;
@@ -57,23 +55,28 @@ export async function notifyInvoiceRequested(
     ? "This account is approved for terms, but Stripe refused the invoice. The order is held at INVOICE_REQUESTED and can be retried from the admin order page."
     : "This customer asked to be invoiced and the account is not approved for terms. Approving the order sends the invoice, and you can grant the account terms so future orders bill automatically.";
 
+  const body = [
+    lead,
+    "",
+    `Order:    ${input.orderNumber}`,
+    `Customer: ${input.customerEmail}`,
+    `Total:    ${formatUsd(input.total)}`,
+    "",
+    `Admin:    /admin/orders/${input.orderId}`,
+  ].join("\n");
+
   try {
-    const resend = new Resend(apiKey);
-    await resend.emails.send({
-      from: process.env.EMAIL_FROM || FALLBACK_FROM,
+    // The customer address is the one caller-supplied value here, and it is
+    // escaped into the HTML part. sendEmail reports a rejected send rather
+    // than letting it pass as notified (AUDIT H64).
+    const result = await sendEmail({
       to: adminEmail,
       subject,
-      text: [
-        lead,
-        "",
-        `Order:    ${input.orderNumber}`,
-        `Customer: ${input.customerEmail}`,
-        `Total:    ${formatUsd(input.total)}`,
-        "",
-        `Admin:    /admin/orders/${input.orderId}`,
-      ].join("\n"),
+      text: body,
+      html: `<pre style="font-family:ui-monospace,Menlo,monospace;font-size:13px;white-space:pre-wrap">${escapeHtml(body)}</pre>`,
+      context: `order ${input.orderNumber}`,
     });
-    return { notified: true };
+    return { notified: result.sent };
   } catch (error) {
     console.error(
       `[order ${input.orderNumber}] failed to notify the team of an invoice request:`,

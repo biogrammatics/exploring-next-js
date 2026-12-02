@@ -1,11 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
+import { sendEmail } from "@/lib/mailer";
 import { prisma } from "@/lib/db";
 import { normalizeEmail } from "@/lib/identity";
 import { rateLimitResponse, RATE_LIMITS } from "@/lib/rate-limit";
-import { Resend } from "resend";
 import crypto from "crypto";
 
-const resend = new Resend(process.env.RESEND_API_KEY);
 
 // Token expiration: 24 hours
 const TOKEN_EXPIRY_SECONDS = 24 * 60 * 60;
@@ -83,15 +82,23 @@ export async function POST(request: NextRequest) {
       emailContent = getSignInEmailContent(normalizedEmail, callbackUrl);
     }
 
-    const fromAddress = process.env.EMAIL_FROM || "BioGrammatics <noreply@links.biogrammatics.com>";
-
-    await resend.emails.send({
-      from: fromAddress,
+    const delivery = await sendEmail({
       to: normalizedEmail,
       subject: emailContent.subject,
       html: emailContent.html,
       text: emailContent.text,
+      context: "magic link",
     });
+    // The SDK reports a rejected send through its return value rather than
+    // throwing, so without this a 429 or an unverified domain answered the
+    // caller with success and left them waiting for a mail that never came
+    // (AUDIT H64).
+    if (!delivery.sent) {
+      return NextResponse.json(
+        { error: "We could not send the sign-in link. Please try again." },
+        { status: 502 }
+      );
+    }
 
     return NextResponse.json({ success: true });
   } catch (error) {

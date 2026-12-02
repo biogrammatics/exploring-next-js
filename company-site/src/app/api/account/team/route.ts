@@ -1,13 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
+import { sendEmail } from "@/lib/mailer";
 import { auth } from "@/lib/auth";
 import { requireUser } from "@/lib/auth-guards";
 import { prisma } from "@/lib/db";
 import { normalizeEmail } from "@/lib/identity";
 import { rateLimitResponse, RATE_LIMITS } from "@/lib/rate-limit";
-import { Resend } from "resend";
 import crypto from "crypto";
 
-const resend = new Resend(process.env.RESEND_API_KEY);
 
 const INVITE_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 
@@ -164,15 +163,19 @@ export async function POST(request: NextRequest) {
     const baseUrl = process.env.NEXTAUTH_URL || `${protocol}://${host}`;
     const inviteUrl = `${baseUrl}/auth/accept-invite?token=${inviteToken}`;
 
-    const fromAddress = process.env.EMAIL_FROM || "BioGrammatics <noreply@links.biogrammatics.com>";
-
-    await resend.emails.send({
-      from: fromAddress,
+    const delivery = await sendEmail({
       to: normalizedEmail,
       subject: "You've been invited to access a BioGrammatics account",
       html: getInviteEmailHtml(normalizedEmail, session.user.email, inviteUrl),
       text: getInviteEmailText(normalizedEmail, session.user.email, inviteUrl),
+      context: "team invite",
     });
+    if (!delivery.sent) {
+      return NextResponse.json(
+        { error: "We could not send the invitation. Please try again." },
+        { status: 502 }
+      );
+    }
 
     return NextResponse.json({
       success: true,

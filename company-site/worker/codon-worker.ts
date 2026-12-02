@@ -15,7 +15,6 @@ import * as path from "path";
 const { PrismaClient } = require("../src/generated/prisma/client");
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { PrismaPg } = require("@prisma/adapter-pg");
-import { Resend } from "resend";
 
 // Import both optimizers (DP primary, beam search fallback)
 import {
@@ -34,6 +33,7 @@ import {
   describeConstruct,
   type TwistEnv,
 } from "../src/lib/twist";
+import { escapeHtml, sendEmail } from "../src/lib/mailer";
 
 /**
  * Which Twist account production scoring runs against.
@@ -61,7 +61,6 @@ const TWIST_INSERTION_POINT_MES_UID = "494e5353-62fb-f312-26e7-7b000a794384"; //
 // Initialize clients
 const adapter = new PrismaPg({ connectionString: process.env.DATABASE_URL });
 const prisma = new PrismaClient({ adapter });
-const resend = new Resend(process.env.RESEND_API_KEY);
 
 // Configuration
 const POLL_INTERVAL_MS = 5000; // 5 seconds
@@ -231,7 +230,7 @@ function getCompletionEmailHtml(
     <h2 style="color: #1f2937; margin-top: 0;">Codon Optimization Complete!</h2>
 
     <p style="color: #4b5563;">
-      Your codon optimization job${proteinName ? ` for <strong>${proteinName}</strong>` : ""} has been completed successfully.
+      Your codon optimization job${proteinName ? ` for <strong>${escapeHtml(proteinName)}</strong>` : ""} has been completed successfully.
     </p>
 
     ${scoreInfo}
@@ -312,12 +311,12 @@ function getFailureEmailHtml(
     <h2 style="color: #1f2937; margin-top: 0;">Codon Optimization Failed</h2>
 
     <p style="color: #4b5563;">
-      Unfortunately, your codon optimization job${proteinName ? ` for <strong>${proteinName}</strong>` : ""} encountered an error.
+      Unfortunately, your codon optimization job${proteinName ? ` for <strong>${escapeHtml(proteinName)}</strong>` : ""} encountered an error.
     </p>
 
     <div style="background: #fef2f2; border: 1px solid #fecaca; border-radius: 6px; padding: 15px; margin: 20px 0;">
       <p style="color: #991b1b; margin: 0; font-size: 14px;">
-        <strong>Error:</strong> ${errorMessage}
+        <strong>Error:</strong> ${escapeHtml(errorMessage)}
       </p>
     </div>
 
@@ -652,37 +651,40 @@ async function sendNotificationEmail(
 ): Promise<void> {
   const baseUrl =
     process.env.NEXTAUTH_URL || "https://beta.biogrammatics.com";
-  const fromAddress =
-    process.env.EMAIL_FROM || "BioGrammatics <noreply@links.biogrammatics.com>";
-
   try {
-    if (success) {
-      await resend.emails.send({
-        from: fromAddress,
-        to: email,
-        subject: `Codon Optimization Complete${proteinName ? `: ${proteinName}` : ""}`,
-        html: getCompletionEmailHtml(jobId, proteinName, baseUrl, score, elapsedMs),
-        text: getCompletionEmailText(jobId, proteinName, baseUrl),
-      });
-    } else {
-      await resend.emails.send({
-        from: fromAddress,
-        to: email,
-        subject: `Codon Optimization Failed${proteinName ? `: ${proteinName}` : ""}`,
-        html: getFailureEmailHtml(
-          jobId,
-          proteinName,
-          errorMessage || "Unknown error",
-          baseUrl
-        ),
-        text: getFailureEmailText(
-          jobId,
-          proteinName,
-          errorMessage || "Unknown error",
-          baseUrl
-        ),
-      });
-    }
+    // proteinName comes from the public submission and reaches both the
+    // subject and the body. The HTML builders escape it (AUDIT H64); a
+    // subject line is not markup, so it goes through as typed.
+    const result = success
+      ? await sendEmail({
+          to: email,
+          subject: `Codon Optimization Complete${proteinName ? `: ${proteinName}` : ""}`,
+          html: getCompletionEmailHtml(jobId, proteinName, baseUrl, score, elapsedMs),
+          text: getCompletionEmailText(jobId, proteinName, baseUrl),
+          context: `job ${jobId}`,
+        })
+      : await sendEmail({
+          to: email,
+          subject: `Codon Optimization Failed${proteinName ? `: ${proteinName}` : ""}`,
+          html: getFailureEmailHtml(
+            jobId,
+            proteinName,
+            errorMessage || "Unknown error",
+            baseUrl
+          ),
+          text: getFailureEmailText(
+            jobId,
+            proteinName,
+            errorMessage || "Unknown error",
+            baseUrl
+          ),
+          context: `job ${jobId}`,
+        });
+
+    // Do not claim a notification that did not go out. sendEmail reports a
+    // rejected send rather than letting it pass as success, so stamping
+    // emailSentAt here would otherwise record a message nobody received.
+    if (!result.sent) return;
 
     // Mark email as sent
     await prisma.codonOptimizationJob.update({

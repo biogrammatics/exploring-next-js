@@ -16,10 +16,12 @@ vi.mock("@/lib/db", () => ({
     },
   },
 }));
-vi.mock("resend", () => ({
-  Resend: class {
-    emails = { send: sendMock };
-  },
+// The route sends through lib/mailer now, so mock that rather than the SDK.
+// sendEmail reports a rejected send instead of throwing, so the mock must
+// return the success shape or the route correctly answers 502 (AUDIT H64).
+vi.mock("@/lib/mailer", () => ({
+  sendEmail: sendMock,
+  escapeHtml: (v: string) => v,
 }));
 
 import { POST, DELETE } from "./route";
@@ -64,7 +66,7 @@ const revokedRow = {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  sendMock.mockResolvedValue({ id: "email_1" });
+  sendMock.mockResolvedValue({ sent: true });
   vi.mocked(prisma.user.findUnique).mockResolvedValue(null as never);
   vi.mocked(prisma.authorizedEmail.findUnique).mockResolvedValue(null as never);
   vi.mocked(prisma.authorizedEmail.findFirst).mockResolvedValue(null as never);

@@ -15,9 +15,7 @@
  * app/api/path-to-protein/route.ts.
  */
 
-import { Resend } from "resend";
-
-const FALLBACK_FROM = "BioGrammatics <noreply@links.biogrammatics.com>";
+import { escapeHtml, sendEmail } from "@/lib/mailer";
 
 export interface QuoteNotificationInput {
   quoteNumber: string;
@@ -36,14 +34,6 @@ export interface QuoteNotificationInput {
 export interface QuoteNotificationResult {
   teamNotified: boolean;
   customerAcknowledged: boolean;
-}
-
-function escapeHtml(value: string): string {
-  return value
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
 }
 
 function teamEmailBody(input: QuoteNotificationInput): { subject: string; text: string; html: string } {
@@ -134,15 +124,17 @@ export async function sendQuoteNotifications(
     return result;
   }
 
-  const resend = new Resend(apiKey);
-  const from = process.env.EMAIL_FROM || FALLBACK_FROM;
   const adminEmail = process.env.ADMIN_EMAIL;
 
   if (adminEmail) {
     try {
       const body = teamEmailBody(input);
-      await resend.emails.send({ from, to: adminEmail, ...body });
-      result.teamNotified = true;
+      const sent = await sendEmail({
+        to: adminEmail,
+        ...body,
+        context: `quote ${input.quoteNumber}`,
+      });
+      result.teamNotified = sent.sent;
     } catch (error) {
       // Logged, not thrown: the quote is already safely persisted.
       console.error(
@@ -158,8 +150,12 @@ export async function sendQuoteNotifications(
 
   try {
     const body = customerEmailBody(input);
-    await resend.emails.send({ from, to: input.contactEmail, ...body });
-    result.customerAcknowledged = true;
+    const sent = await sendEmail({
+      to: input.contactEmail,
+      ...body,
+      context: `quote ${input.quoteNumber}`,
+    });
+    result.customerAcknowledged = sent.sent;
   } catch (error) {
     console.error(
       `[quote ${input.quoteNumber}] failed to acknowledge to the customer:`,

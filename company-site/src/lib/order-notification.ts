@@ -1,5 +1,5 @@
-import { Resend } from "resend";
 import { countryName } from "./address";
+import { escapeHtml, sendEmail } from "./mailer";
 import { prisma } from "@/lib/db";
 import { formatUsd } from "@/lib/money";
 import {
@@ -31,7 +31,6 @@ import { SHIPPING_PENDING_QUOTE } from "@/lib/order-status";
  * inside the function behind a key guard rather than at module scope (L27).
  */
 
-const FALLBACK_FROM = "BioGrammatics <noreply@links.biogrammatics.com>";
 
 export interface OrderConfirmationInput {
   orderNumber: string;
@@ -155,6 +154,20 @@ export function orderConfirmationEmail(input: OrderConfirmationInput): {
     .filter((l): l is string => l !== null)
     .join("\n");
 
+  // Everything below this line goes into markup, and several of these
+  // fields are typed by the customer: the shipping name and address at
+  // checkout, and the PO number. Unescaped, a name containing an anchor tag
+  // arrived as a working link inside a DKIM-signed message from our own
+  // domain (AUDIT H64). Escape at the boundary, once, rather than hoping
+  // each interpolation below remembers.
+  const e = escapeHtml;
+  const orderNumber = e(input.orderNumber);
+  const poNumber = input.poNumber ? e(input.poNumber) : null;
+  const shippingMethodLabel = input.shippingMethod
+    ? ` (${e(input.shippingMethod)})`
+    : "";
+  const addressLines = formatAddress(input).map(e);
+
   const row = (label: string, value: string, bold = false) =>
     `<tr><td style="padding:4px 0;${bold ? "font-weight:600;" : ""}">${label}</td>` +
     `<td align="right" style="padding:4px 0;${bold ? "font-weight:600;" : ""}">${value}</td></tr>`;
@@ -163,14 +176,14 @@ export function orderConfirmationEmail(input: OrderConfirmationInput): {
 <div style="font-family:system-ui,-apple-system,Segoe UI,sans-serif;max-width:560px;color:#111;">
   <h2 style="margin:0 0 4px;">Thank you for your order</h2>
   <p style="margin:0 0 16px;color:#555;">
-    Order <strong>${input.orderNumber}</strong>${input.poNumber ? ` &middot; PO ${input.poNumber}` : ""}
+    Order <strong>${orderNumber}</strong>${poNumber ? ` &middot; PO ${poNumber}` : ""}
   </p>
 
   <table style="width:100%;border-collapse:collapse;font-size:14px;">
     ${input.lines
       .map((l) =>
         row(
-          `${l.quantity} &times; ${l.name}`,
+          `${l.quantity} &times; ${e(l.name)}`,
           formatUsd(l.lineTotal)
         )
       )
@@ -180,22 +193,22 @@ export function orderConfirmationEmail(input: OrderConfirmationInput): {
     ${row(
       shippingUnpriced(input)
         ? "Shipping"
-        : `Shipping${input.shippingMethod ? ` (${input.shippingMethod})` : ""}`,
+        : `Shipping${shippingMethodLabel}`,
       shippingUnpriced(input) ? "to be quoted" : formatUsd(input.shippingCost)
     )}
     ${input.taxAmount > 0 ? row("Sales tax", formatUsd(input.taxAmount)) : ""}
     ${row("Total", formatUsd(input.total), true)}
   </table>
 
-  <p style="margin:16px 0;font-size:14px;">${paymentSummary(input)}</p>
+  <p style="margin:16px 0;font-size:14px;">${e(paymentSummary(input))}</p>
 
   <p style="margin:16px 0 4px;font-size:14px;font-weight:600;">Shipping to</p>
   <p style="margin:0;font-size:14px;color:#444;line-height:1.5;">
-    ${formatAddress(input).join("<br>")}
+    ${addressLines.join("<br>")}
   </p>
 
   <p style="margin:24px 0 0;font-size:13px;color:#666;">
-    Questions about this order? Reply to this message and quote ${input.orderNumber}.
+    Questions about this order? Reply to this message and quote ${orderNumber}.
   </p>
 </div>`.trim();
 
@@ -213,14 +226,8 @@ export async function sendOrderConfirmation(
   orderId: string
 ): Promise<{ sent: boolean }> {
   try {
-    const apiKey = process.env.RESEND_API_KEY;
-    if (!apiKey) {
-      console.warn(
-        `[order ${orderId}] RESEND_API_KEY unset; no confirmation sent.`
-      );
-      return { sent: false };
-    }
-
+    // The key check lives in sendEmail, which reports an unset key the same
+    // way it reports a rejected send.
     const order = await prisma.order.findUnique({
       where: { id: orderId },
       include: orderLineInclude,
@@ -252,17 +259,15 @@ export async function sendOrderConfirmation(
     };
 
     const { subject, text, html } = orderConfirmationEmail(input);
-    const resend = new Resend(apiKey);
-    await resend.emails.send({
-      from: process.env.EMAIL_FROM || FALLBACK_FROM,
-      // Always the ordering address, never billingContactEmail: accounts
-      // payable wants the invoice, the customer wants the confirmation.
+    // Always the ordering address, never billingContactEmail: accounts
+    // payable wants the invoice, the customer wants the confirmation.
+    return await sendEmail({
       to: order.customerEmail,
       subject,
       text,
       html,
+      context: `order ${order.orderNumber}`,
     });
-    return { sent: true };
   } catch (error) {
     console.error(`[order ${orderId}] confirmation email failed:`, error);
     return { sent: false };

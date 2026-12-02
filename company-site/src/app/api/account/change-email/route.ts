@@ -1,12 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
+import { sendEmail } from "@/lib/mailer";
 import { requireUser } from "@/lib/auth-guards";
 import { prisma } from "@/lib/db";
 import { normalizeEmail } from "@/lib/identity";
 import { rateLimitResponse, RATE_LIMITS } from "@/lib/rate-limit";
-import { Resend } from "resend";
 import crypto from "crypto";
 
-const resend = new Resend(process.env.RESEND_API_KEY);
 
 // Token expiration: 24 hours
 const TOKEN_EXPIRY_SECONDS = 24 * 60 * 60;
@@ -101,15 +100,19 @@ export async function POST(request: NextRequest) {
     const baseUrl = process.env.NEXTAUTH_URL || `${protocol}://${host}`;
     const verifyUrl = `${baseUrl}/api/account/verify-email-change?token=${token}`;
 
-    const fromAddress = process.env.EMAIL_FROM || "BioGrammatics <noreply@links.biogrammatics.com>";
-
-    await resend.emails.send({
-      from: fromAddress,
+    const delivery = await sendEmail({
       to: normalizedEmail,
       subject: "Verify your new email address - BioGrammatics",
       html: getEmailChangeHtml(normalizedEmail, session.user.email, verifyUrl),
       text: getEmailChangeText(normalizedEmail, session.user.email, verifyUrl),
+      context: "email change",
     });
+    if (!delivery.sent) {
+      return NextResponse.json(
+        { error: "We could not send the verification email. Please try again." },
+        { status: 502 }
+      );
+    }
 
     return NextResponse.json({
       success: true,
