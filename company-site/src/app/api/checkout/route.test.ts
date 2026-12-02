@@ -68,6 +68,12 @@ type OrderData = {
   total: number;
   shippingCost: number;
   shippingMethod: string | null;
+  shippingName?: string;
+  shippingAddress1?: string;
+  shippingCity?: string;
+  shippingState?: string;
+  shippingZip?: string;
+  shippingCountry?: string;
   userId?: string;
   vectorOrderItems: CreatedItems;
   strainOrderItems: CreatedItems;
@@ -316,6 +322,129 @@ describe("checkout: server-side shipping recompute (finding #1)", () => {
     expect(res.status).toBe(400);
     expect(getQuotedRates).not.toHaveBeenCalled();
     expect(prisma.order.create).not.toHaveBeenCalled();
+  });
+});
+
+describe("checkout: shipping address validation (C62)", () => {
+  /**
+   * The state field used to be free text. "California" passed validation and
+   * then failed the tax rule's `state === "CA"`, so the order was charged no
+   * sales tax at all. The server now resolves the region before anything
+   * reads it.
+   */
+  it("normalises a spelled-out state and still charges California tax", async () => {
+    const res = await POST(
+      makeRequest({
+        shipping: { ...shipping, state: "California" },
+        shippingRate: groundRate,
+        items: [{ productId: "vec_1", productType: "vector", quantity: 1 }],
+      })
+    );
+    expect(res.status).toBe(200);
+    const order = lastOrderData();
+    expect(order.shippingState).toBe("CA");
+    expect(order.taxAmount).toBeGreaterThan(0);
+  });
+
+  it.each(["california", "Calif.", " Ca "])(
+    "charges tax for the state spelled %s",
+    async (state) => {
+      const res = await POST(
+        makeRequest({
+          shipping: { ...shipping, state },
+          shippingRate: groundRate,
+          items: [{ productId: "vec_1", productType: "vector", quantity: 1 }],
+        })
+      );
+      expect(res.status).toBe(200);
+      expect(lastOrderData().taxAmount).toBeGreaterThan(0);
+    }
+  );
+
+  it("rejects an unrecognised state rather than treating it as out of state", async () => {
+    const res = await POST(
+      makeRequest({
+        shipping: { ...shipping, state: "Califnoria" },
+        shippingRate: groundRate,
+        items: [{ productId: "vec_1", productType: "vector", quantity: 1 }],
+      })
+    );
+    expect(res.status).toBe(400);
+    expect(prisma.order.create).not.toHaveBeenCalled();
+    const body = await res.json();
+    expect(body.error).toBe("Check the shipping address");
+    expect(body.details.join(" ")).toMatch(/not a state we recognise/i);
+  });
+
+  it("rejects a country we do not ship to", async () => {
+    const res = await POST(
+      makeRequest({
+        shipping: { ...shipping, country: "Atlantis" },
+        shippingRate: groundRate,
+        items: [{ productId: "vec_1", productType: "vector", quantity: 1 }],
+      })
+    );
+    expect(res.status).toBe(400);
+    expect(prisma.order.create).not.toHaveBeenCalled();
+  });
+
+  it("rejects a malformed US ZIP before quoting the carrier", async () => {
+    const res = await POST(
+      makeRequest({
+        shipping: { ...shipping, zip: "ABCDE" },
+        shippingRate: groundRate,
+        items: [{ productId: "vec_1", productType: "vector", quantity: 1 }],
+      })
+    );
+    expect(res.status).toBe(400);
+    expect(getQuotedRates).not.toHaveBeenCalled();
+  });
+
+  it("stores the resolved country code when the name is submitted", async () => {
+    const res = await POST(
+      makeRequest({
+        shipping: { ...shipping, country: "United States" },
+        shippingRate: groundRate,
+        items: [{ productId: "vec_1", productType: "vector", quantity: 1 }],
+      })
+    );
+    expect(res.status).toBe(200);
+    expect(lastOrderData().shippingCountry).toBe("US");
+  });
+
+  it("accepts an international address with a free-text region and no tax", async () => {
+    const res = await POST(
+      makeRequest({
+        shipping: {
+          ...shipping,
+          city: "Munich",
+          state: "Bayern",
+          zip: "80331",
+          country: "DE",
+        },
+        shippingRate: groundRate,
+        items: [{ productId: "vec_1", productType: "vector", quantity: 1 }],
+      })
+    );
+    expect(res.status).toBe(200);
+    const order = lastOrderData();
+    expect(order.shippingCountry).toBe("DE");
+    expect(order.shippingState).toBe("Bayern");
+    expect(order.taxAmount).toBe(0);
+  });
+
+  it("ships to a US territory without charging California tax", async () => {
+    const res = await POST(
+      makeRequest({
+        shipping: { ...shipping, city: "San Juan", state: "PR", zip: "00901" },
+        shippingRate: groundRate,
+        items: [{ productId: "vec_1", productType: "vector", quantity: 1 }],
+      })
+    );
+    expect(res.status).toBe(200);
+    const order = lastOrderData();
+    expect(order.shippingState).toBe("PR");
+    expect(order.taxAmount).toBe(0);
   });
 });
 

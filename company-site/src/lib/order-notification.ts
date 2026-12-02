@@ -1,4 +1,5 @@
 import { Resend } from "resend";
+import { countryName } from "./address";
 import { prisma } from "@/lib/db";
 import { formatUsd } from "@/lib/money";
 import {
@@ -72,7 +73,10 @@ export function formatAddress(input: OrderConfirmationInput): string[] {
     input.shippingAddress1,
     input.shippingAddress2,
     cityLine || null,
-    input.shippingCountry,
+    // Spell the country out. The order stores an ISO code because that is
+    // what carriers and Stripe want; a customer reading a confirmation
+    // should see "United States", not "US".
+    input.shippingCountry ? countryName(input.shippingCountry) : null,
   ].filter((l): l is string => !!l && l.trim().length > 0);
 }
 

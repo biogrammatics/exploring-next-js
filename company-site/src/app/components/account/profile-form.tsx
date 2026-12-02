@@ -1,5 +1,7 @@
 "use client";
 
+import { AddressFields } from "@/app/components/address-fields";
+
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { ChangeEmailForm } from "./change-email-form";
@@ -31,7 +33,9 @@ export function ProfileForm({ user }: ProfileFormProps) {
     city: user.city || "",
     state: user.state || "",
     zip: user.zip || "",
-    country: user.country || "",
+    // A shipping address needs a country; the select would otherwise show
+    // "United States" while the saved value stayed empty.
+    country: user.country || "US",
   });
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -107,91 +111,21 @@ export function ProfileForm({ user }: ProfileFormProps) {
 
       <div className="border-t pt-6">
         <h3 className="text-lg font-medium mb-4">Shipping Address</h3>
-        <div className="grid gap-4 md:grid-cols-2">
-          <div className="md:col-span-2">
-            <label htmlFor="address1" className="block text-sm font-medium text-gray-700 mb-1">
-              Address Line 1
-            </label>
-            <input
-              type="text"
-              id="address1"
-              name="address1"
-              value={formData.address1}
-              onChange={handleChange}
-              className="w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
-            />
-          </div>
-
-          <div className="md:col-span-2">
-            <label htmlFor="address2" className="block text-sm font-medium text-gray-700 mb-1">
-              Address Line 2
-            </label>
-            <input
-              type="text"
-              id="address2"
-              name="address2"
-              value={formData.address2}
-              onChange={handleChange}
-              placeholder="Apt, suite, unit, etc. (optional)"
-              className="w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
-            />
-          </div>
-
-          <div>
-            <label htmlFor="city" className="block text-sm font-medium text-gray-700 mb-1">
-              City
-            </label>
-            <input
-              type="text"
-              id="city"
-              name="city"
-              value={formData.city}
-              onChange={handleChange}
-              className="w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
-            />
-          </div>
-
-          <div>
-            <label htmlFor="state" className="block text-sm font-medium text-gray-700 mb-1">
-              State / Province
-            </label>
-            <input
-              type="text"
-              id="state"
-              name="state"
-              value={formData.state}
-              onChange={handleChange}
-              className="w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
-            />
-          </div>
-
-          <div>
-            <label htmlFor="zip" className="block text-sm font-medium text-gray-700 mb-1">
-              ZIP / Postal Code
-            </label>
-            <input
-              type="text"
-              id="zip"
-              name="zip"
-              value={formData.zip}
-              onChange={handleChange}
-              className="w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
-            />
-          </div>
-
-          <div>
-            <label htmlFor="country" className="block text-sm font-medium text-gray-700 mb-1">
-              Country
-            </label>
-            <input
-              type="text"
-              id="country"
-              name="country"
-              value={formData.country}
-              onChange={handleChange}
-              className="w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
-            />
-          </div>
+        <div className="grid gap-4">
+          <AddressFields
+            value={{
+              address1: formData.address1,
+              address2: formData.address2,
+              city: formData.city,
+              state: formData.state,
+              zip: formData.zip,
+              country: formData.country,
+            }}
+            onFieldChange={(name, v) =>
+              setFormData((prev) => ({ ...prev, [name]: v }))
+            }
+            countryHint="Used to pre-fill checkout and to quote shipping."
+          />
         </div>
       </div>
 

@@ -5,6 +5,7 @@ import { useSession } from "next-auth/react";
 import { CA_SALES_TAX_PERCENT, salesTaxCents } from "@/lib/sales-tax";
 import Link from "next/link";
 import { useCart } from "@/app/components/cart/cart-context";
+import { AddressFields } from "@/app/components/address-fields";
 
 interface ShippingAddress {
   name: string;
@@ -347,128 +348,22 @@ export default function CheckoutPage() {
               <h2 className="text-xl font-semibold mb-4 text-gray-800">
                 Shipping Address
               </h2>
-              <div className="grid gap-4 md:grid-cols-2">
-                <div className="md:col-span-2">
-                  <label
-                    htmlFor="address1"
-                    className="block text-sm font-medium text-gray-700 mb-1"
-                  >
-                    Address Line 1 *
-                  </label>
-                  <input
-                    type="text"
-                    id="address1"
-                    name="address1"
-                    value={address.address1}
-                    onChange={handleChange}
-                    required
-                    className="w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
-                  />
-                </div>
-                <div className="md:col-span-2">
-                  <label
-                    htmlFor="address2"
-                    className="block text-sm font-medium text-gray-700 mb-1"
-                  >
-                    Address Line 2
-                  </label>
-                  <input
-                    type="text"
-                    id="address2"
-                    name="address2"
-                    value={address.address2}
-                    onChange={handleChange}
-                    placeholder="Apt, suite, unit, etc. (optional)"
-                    className="w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
-                  />
-                </div>
-                <div>
-                  <label
-                    htmlFor="city"
-                    className="block text-sm font-medium text-gray-700 mb-1"
-                  >
-                    City *
-                  </label>
-                  <input
-                    type="text"
-                    id="city"
-                    name="city"
-                    value={address.city}
-                    onChange={handleChange}
-                    required
-                    className="w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
-                  />
-                </div>
-                <div>
-                  <label
-                    htmlFor="state"
-                    className="block text-sm font-medium text-gray-700 mb-1"
-                  >
-                    State / Province *
-                  </label>
-                  <input
-                    type="text"
-                    id="state"
-                    name="state"
-                    value={address.state}
-                    onChange={handleChange}
-                    required
-                    className="w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
-                  />
-                </div>
-                <div>
-                  <label
-                    htmlFor="zip"
-                    className="block text-sm font-medium text-gray-700 mb-1"
-                  >
-                    ZIP / Postal Code *
-                  </label>
-                  <input
-                    type="text"
-                    id="zip"
-                    name="zip"
-                    value={address.zip}
-                    onChange={handleChange}
-                    required
-                    className="w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
-                  />
-                </div>
-                <div>
-                  <label
-                    htmlFor="country"
-                    className="block text-sm font-medium text-gray-700 mb-1"
-                  >
-                    Country *
-                  </label>
-                  <select
-                    id="country"
-                    name="country"
-                    value={address.country}
-                    onChange={handleChange}
-                    required
-                    className="w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
-                  >
-                    <option value="US">United States</option>
-                    <option value="CA">Canada</option>
-                    <option value="GB">United Kingdom</option>
-                    <option value="DE">Germany</option>
-                    <option value="FR">France</option>
-                    <option value="AU">Australia</option>
-                    <option value="JP">Japan</option>
-                    <option value="CN">China</option>
-                    <option value="KR">South Korea</option>
-                    <option value="IN">India</option>
-                    <option value="BR">Brazil</option>
-                    <option value="MX">Mexico</option>
-                    <option value="CH">Switzerland</option>
-                    <option value="NL">Netherlands</option>
-                    <option value="SE">Sweden</option>
-                    <option value="DK">Denmark</option>
-                    <option value="NO">Norway</option>
-                    <option value="SG">Singapore</option>
-                    <option value="IL">Israel</option>
-                  </select>
-                </div>
+              <div className="grid gap-4">
+                <AddressFields
+                  value={{
+                    address1: address.address1,
+                    address2: address.address2,
+                    city: address.city,
+                    state: address.state,
+                    zip: address.zip,
+                    country: address.country,
+                  }}
+                  onFieldChange={(name, v) =>
+                    setAddress((prev) => ({ ...prev, [name]: v }))
+                  }
+                  required
+                  countryHint="We ship worldwide by FedEx. Choose your country first — the fields below change to match it."
+                />
               </div>
             </div>
 

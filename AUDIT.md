@@ -22,8 +22,8 @@ Two remediation rounds have landed since June. In July (`e9c1543`, `877515b`, `8
 
 **The site is not launch-ready.** The blockers, in the order they should be taken:
 
-- **C61 — set the three unset secrets.** Dashboard action, no code. Everything else in commerce is downstream of it.
-- **C62 — sales tax is not collected when the buyer spells out the state.**
+- **C61 — the three unset secrets.** 🟡 Set in the dashboard 2026-12-01 and now declared in `render.yaml`. Closes on a live order reaching PAID with a real shipping line; Stripe is still in test mode.
+- ~~**C62 — sales tax is not collected when the buyer spells out the state.**~~ ✅ Fixed 2026-12-01 by making the address a validated value rather than four unchecked strings; see C62.
 - **H63 / H64 — anonymous unthrottled checkout that raises real invoices, and unescaped user text in outbound email.** Together, a branded phishing channel.
 - **H65 — an invoiced order that ships before payment never records the payment.**
 - **H66 / H67 — unauthenticated writes grow the orders database without bound, and every per-IP limit is bypassable with one header.**
@@ -232,7 +232,15 @@ Astra also confirmed, and this audit adopts: keep authorization beside data acce
 
 This supersedes the "What's genuinely solid" claim that shipping "can no longer be omitted": the guard is correct in code and has never been exercised, because the carrier call has always failed. Fixing this is a dashboard action, not a code change, and it must come before any other commerce work — several findings below are currently masked by it.
 
-**Status:** ❌ Open. Set all three in the Render dashboard, then re-run the H52 and C2 verification against a live order.
+**Status:** 🟡 Partial — resolved in configuration 2026-12-01, pending a live-order verification.
+
+- `STRIPE_WEBHOOK_SECRET` — **set**, correct `whsec_` shape. Note the account is in **test mode** (`sk_test`), so this is a test-mode endpoint secret; going live needs a different one.
+- `SHIPSTATION_API_KEY` — **set**, a bare 43-character key with no colon, which is the V2 format the code expects rather than the V1 `apiKey:apiSecret` pair.
+- Worker `TWIST_API_BASE_URL`, `TWIST_API_EMAIL`, `TWIST_AUTH_TOKEN`, `TWIST_END_USER_TOKEN` — **set**. They had been set in the dashboard only, with no slot in the Blueprint, which is the divergence the September sync incident was about; all four are now declared `sync: false` on the worker service so the repo reproduces a working worker.
+
+**What still closes this.** A live test order that reaches PAID on its own with a real shipping line. Until then, every item in this file that depends on the webhook or the carrier is verified in code and unverified in production — including C2, C3, H52 and the shipping hold.
+
+**Found alongside, and not closed by the above.** Twist scoring runs against the **staging** account: the worker inherited `env: TwistEnv = "staging"`, a default written for the admin debug pages. Fixed structurally on 2026-12-01 — `env` is now required on every export of `lib/twist.ts`, and the worker states its choice in a `TWIST_ENV` constant that preserves the existing staging behaviour rather than silently changing which account is billed. Moving to production is now a one-line change plus the four `TWIST_PROD_*` values, which remain unset. This is the concrete half of M42.
 
 #### 🔴 C62 — California sales tax is skipped whenever the buyer spells the state out
 `src/lib/sales-tax.ts:52-54`; the field is free text at `src/app/checkout/page.tsx:409-417`; the server validates only zip and country at `src/app/api/checkout/route.ts:265`.
@@ -246,7 +254,17 @@ This supersedes the "What's genuinely solid" claim that shipping "can no longer 
 
 A San Diego buyer who types "California" is shown and charged no tax on both the card and invoice paths, and `Order.taxAmount` is stored as 0. The seller still owes it. The module comment claiming "the checkout form submits ISO codes" is true for country only; profile prefill carries whatever the user previously stored.
 
-**Status:** ❌ Open. Constrain the field to a US state select, normalise known spellings server-side, and reject an unrecognised US state rather than defaulting to no tax.
+**Status:** ✅ Fixed 2026-12-01. The repair is structural rather than a patch to the tax rule, because the rule was not the broken part — the address was four strings nobody had checked.
+
+- **`src/lib/address.ts`** is now the single source of truth for what a country is called, which of its subdivisions exist, and what its postal code looks like. It carries the ISO country list offered at checkout, all 56 US states/DC/territories, the 13 Canadian provinces and 8 Australian states, plus per-country labels and postal-code rules.
+- **`validateAddress()` runs server-side in checkout before anything reads the address**, so tax, the carrier quote, the invoice and the stored order all see the same codes. An unrecognised region in a country we have a list for is now an error the customer sees, never a silent pass.
+- **Normalisation accepts what people type.** "California", "california", "Calif." and " Ca " all resolve to `CA`; "USA" and "United States" resolve to `US`. Rejecting those outright would have been a worse experience than the bug. What can no longer happen is accepting them and then treating them as not-California.
+- **`isCaliforniaSale` resolves through the same module** rather than comparing strings, so an order assembled by any other path cannot dodge the rate either.
+- **`src/app/components/address-fields.tsx`** renders both the checkout and profile forms from those same tables, so the options a customer can pick are generated from the list the server checks their answer against. The profile form's country field had been free text too.
+
+**International sales were the reason for the shape of the fix.** A dropdown per country would be wrong: only the US, Canada and Australia have short subdivision lists carriers agree on, so everywhere else keeps free text, and `REQUIRES_SUBDIVISION` records which is which. The form renames itself per country — State, Province, Prefecture, County; ZIP code, Postcode, Eircode — and countries with no postal code system at all (UAE, Hong Kong) are not asked for one. Changing country clears a subdivision picked from the previous country's list, since `CA` means California in the US and nothing in Canada. US territories carry country `US` but are not states, so Puerto Rico correctly pays no California tax.
+
+**Verification.** 46 new tests (605 total, up from 559): the address module's own 36, plus 10 at the checkout route boundary asserting that each spelling of California still produces tax, that an unrecognised state is a 400 rather than an untaxed order, and that a German address with a free-text region is accepted and untaxed. Measured end to end: every California spelling now charges $77.50 on a $1,000 order where four of them charged $0.
 
 ### 🟠 High
 
@@ -426,8 +444,11 @@ Also still true and unchanged from L44: the genetic code table exists in 7 copie
 ## Remediation roadmap
 
 **Phase 0 — Make commerce work at all (do first; C61 gates the rest)**
-- [ ] C61 — set `STRIPE_WEBHOOK_SECRET`, `SHIPSTATION_API_KEY` (web) and `TWIST_AUTH_TOKEN` / `TWIST_END_USER_TOKEN` (worker) in the Render dashboard; then place a live test order and confirm it reaches PAID with a real shipping line
-- [ ] C62 — constrain the checkout state field; normalise or reject unrecognised US states server-side; re-test tax on both paths
+- [x] C61 — `STRIPE_WEBHOOK_SECRET` and `SHIPSTATION_API_KEY` (web) and all four `TWIST_*` (worker) set 2026-12-01, and the worker's four now declared in `render.yaml` rather than dashboard-only
+- [ ] C61 verification — place a live test order and confirm it reaches PAID on its own with a real shipping line. Nothing downstream of the webhook or the carrier is proven until this passes
+- [ ] M42 remainder — decide whether production scoring moves off the Twist staging account; `env` is now explicit at every call site, so this is a one-line change plus the four unset `TWIST_PROD_*` values
+- [x] C62 — `lib/address.ts` validates and normalises every address server-side; both forms render from the same tables; `isCaliforniaSale` resolves rather than string-matches — done 2026-12-01
+- [ ] C62 follow-on — the invoice path reuses the stored order address, so it inherits the fix, but confirm against a live invoice once C61's verification order goes through
 - [ ] H63 — rate-limit `/api/checkout` per IP and per billing address; decide whether anonymous Net-30 invoicing stands, and if so cap it by value
 - [ ] H64 — one `lib/mailer.ts` that escapes at the boundary and checks Resend's returned `{ error }`; closes the injection and the silent-failure gap together
 - [ ] H65 — add a payment-status column distinct from fulfilment status, or widen the `invoice.*` handlers to every post-INVOICED state

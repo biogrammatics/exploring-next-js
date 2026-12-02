@@ -6,6 +6,7 @@ import { getQuotedRates, type ShippingRate } from "@/lib/shipstation";
 import { SHIPPING_PENDING_QUOTE } from "@/lib/order-status";
 import { isStrainPurchasable, isVectorPurchasable } from "@/lib/visibility";
 import { isValidEmail, normalizeEmail } from "@/lib/identity";
+import { validateAddress } from "@/lib/address";
 import { californiaTaxRate, issueInvoiceForOrder } from "@/lib/invoicing";
 import { salesTaxCents } from "@/lib/sales-tax";
 import { notifyInvoiceRequested } from "@/lib/invoice-notification";
@@ -113,6 +114,23 @@ export async function POST(request: NextRequest) {
     // Normalize once and use the same value for the order record and Stripe
     // so the webhook's user lookup matches the account row.
     const customerEmail = normalizeEmail(shipping.email);
+
+    // ── Address ───────────────────────────────────────────────────────
+    // Validated and normalised before anything reads it, so tax, the carrier
+    // quote, the invoice and the shipping label all see the same codes. The
+    // form posts ISO codes from the same tables, but the server does not
+    // trust that: the free-text state field this replaces let a customer type
+    // "California" and be charged no sales tax, because the rate rule matched
+    // the string "CA" (AUDIT C62). An unrecognised region is now an error the
+    // customer sees, never a silent $0 tax line.
+    const addressCheck = validateAddress(shipping);
+    if (!addressCheck.ok) {
+      return NextResponse.json(
+        { error: "Check the shipping address", details: addressCheck.errors },
+        { status: 400 }
+      );
+    }
+    const address = addressCheck.address;
 
     // Build Stripe line items by looking up each product type
     type StripeLineItem = {
@@ -262,21 +280,14 @@ export async function POST(request: NextRequest) {
     //   * no selection, carrier down  -> accept the order with shipping owed
     //                                    (SHIPPING_PENDING_QUOTE), never $0
     // The client's `ratesFallback` flag is not consulted.
-    if (!shipping.zip || !shipping.country) {
-      return NextResponse.json(
-        { error: "A shipping address is required to calculate shipping" },
-        { status: 400 }
-      );
-    }
-
     let quotedRates: ShippingRate[] = [];
     let carrierUnavailable = false;
     try {
       const rates = await getQuotedRates({
-        postalCode: shipping.zip,
-        country: shipping.country,
-        state: shipping.state,
-        city: shipping.city,
+        postalCode: address.zip,
+        country: address.country,
+        state: address.state,
+        city: address.city,
       });
       quotedRates = Array.isArray(rates) ? rates : [];
     } catch (err) {
@@ -359,8 +370,8 @@ export async function POST(request: NextRequest) {
     // the submitted destination, exactly like the shipping price — the
     // browser shows the same figure but has no say in what is charged.
     const taxAmount = salesTaxCents(subtotal, {
-      country: shipping.country,
-      state: shipping.state,
+      country: address.country,
+      state: address.state,
     });
 
     const totalAmount = subtotal + shippingCostCents + taxAmount;
@@ -379,14 +390,14 @@ export async function POST(request: NextRequest) {
         shippingCost: shippingCostCents,
         taxAmount,
         total: totalAmount,
-        shippingName: shipping.name,
+        shippingName: address.name,
         shippingPhone: shipping.phone,
-        shippingAddress1: shipping.address1,
-        shippingAddress2: shipping.address2,
-        shippingCity: shipping.city,
-        shippingState: shipping.state,
-        shippingZip: shipping.zip,
-        shippingCountry: shipping.country,
+        shippingAddress1: address.address1,
+        shippingAddress2: address.address2,
+        shippingCity: address.city,
+        shippingState: address.state,
+        shippingZip: address.zip,
+        shippingCountry: address.country,
         shippingMethod: shippingServiceName,
         // Persist every charged item as its corresponding order-item record.
         vectorOrderItems: {

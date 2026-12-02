@@ -7,6 +7,8 @@
  * so a tampered browser cannot change what is billed.
  */
 
+import { normalizeCountry, normalizeSubdivision } from "./address";
+
 /**
  * Rate applied to California orders, as a percentage.
  *
@@ -41,17 +43,23 @@ export interface TaxableDestination {
  * Whether a destination makes this a California sale.
  *
  * Out-of-state orders are untaxed because there is no nexus to create an
- * obligation, not because the rate happens to be zero. Comparison is
- * case-insensitive: the checkout form submits ISO codes, but an order
- * assembled elsewhere might not.
+ * obligation, not because the rate happens to be zero.
+ *
+ * The country and subdivision are resolved through `lib/address.ts` rather
+ * than compared as strings. This used to be `state.toUpperCase() === "CA"`,
+ * which meant a customer who typed "California" into the old free-text field
+ * was charged no tax at all — $77.50 unbilled on a $1,000 order, which the
+ * seller still owes (AUDIT C62). Checkout now validates the address before
+ * it gets here, so this is defence in depth: an order assembled by any other
+ * path still cannot dodge the rate by spelling the state out.
  */
 export function isCaliforniaSale(
   destination: TaxableDestination | null | undefined
 ): boolean {
   if (!destination) return false;
-  const country = destination.country?.trim().toUpperCase();
-  const state = destination.state?.trim().toUpperCase();
-  return country === "US" && state === "CA";
+  const country = normalizeCountry(destination.country);
+  if (country !== "US") return false;
+  return normalizeSubdivision("US", destination.state) === "CA";
 }
 
 /**

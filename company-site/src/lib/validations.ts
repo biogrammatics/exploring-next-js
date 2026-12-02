@@ -1,4 +1,10 @@
 import { z } from "zod";
+import {
+  countryName,
+  normalizeCountry,
+  normalizeSubdivision,
+  subdivisionLabel,
+} from "@/lib/address";
 import type { OrderStatus, QuoteStatus } from "@/generated/prisma/client";
 import { ORDER_STATUSES } from "@/lib/order-status";
 import { QUOTE_STATUSES, MAX_ADMIN_NOTES_LENGTH } from "@/lib/quote-status";
@@ -25,16 +31,58 @@ export const updateProductSchema = createProductSchema.partial();
 
 // ── Profile schema ──────────────────────────────────────────────────
 
-export const updateProfileSchema = z.object({
-  name: z.string().max(200).optional().nullable(),
-  phone: z.string().max(50).optional().nullable(),
-  address1: z.string().max(500).optional().nullable(),
-  address2: z.string().max(500).optional().nullable(),
-  city: z.string().max(200).optional().nullable(),
-  state: z.string().max(100).optional().nullable(),
-  zip: z.string().max(20).optional().nullable(),
-  country: z.string().max(100).optional().nullable(),
-});
+/**
+ * A saved profile address is a draft, not an order: a half-filled one is
+ * allowed, because people fill this in over time. What is NOT allowed is
+ * storing a country or region we cannot resolve, since checkout pre-fills
+ * from here and an unresolvable region is how C62 produced untaxed orders.
+ *
+ * So each field is optional, but any value present must normalise. The
+ * checkout route validates the whole address again before it charges
+ * anything — this only stops bad values being stored in the first place.
+ */
+export const updateProfileSchema = z
+  .object({
+    name: z.string().max(200).optional().nullable(),
+    phone: z.string().max(50).optional().nullable(),
+    address1: z.string().max(500).optional().nullable(),
+    address2: z.string().max(500).optional().nullable(),
+    city: z.string().max(200).optional().nullable(),
+    state: z.string().max(100).optional().nullable(),
+    zip: z.string().max(20).optional().nullable(),
+    country: z.string().max(100).optional().nullable(),
+  })
+  .transform((v, ctx) => {
+    const rawCountry = v.country?.trim() ?? "";
+    if (!rawCountry) return { ...v, country: v.country, state: v.state };
+
+    const country = normalizeCountry(rawCountry);
+    if (!country) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["country"],
+        message: `We do not recognise "${rawCountry}" as a country we ship to.`,
+      });
+      return z.NEVER;
+    }
+
+    const rawState = v.state?.trim() ?? "";
+    if (!rawState) return { ...v, country, state: v.state };
+
+    const state = normalizeSubdivision(country, rawState);
+    if (state === null) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["state"],
+        message: `"${rawState}" is not a ${subdivisionLabel(country).toLowerCase()} we recognise for ${countryName(country)}.`,
+      });
+      return z.NEVER;
+    }
+
+    // Store the resolved code, so checkout pre-fills a value its own
+    // validation will accept.
+    return { ...v, country, state };
+  });
 
 // ── Twist construct schemas ─────────────────────────────────────────
 
