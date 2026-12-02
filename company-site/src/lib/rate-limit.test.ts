@@ -33,11 +33,43 @@ describe("checkRateLimit", () => {
 });
 
 describe("clientIp", () => {
-  it("prefers the first x-forwarded-for hop", () => {
-    expect(clientIp(new Headers({ "x-forwarded-for": "1.2.3.4, 10.0.0.1" }))).toBe("1.2.3.4");
+  it("prefers the Cloudflare header, which a client cannot forge through the edge", () => {
+    const h = new Headers({
+      "cf-connecting-ip": "203.0.113.7",
+      "x-real-ip": "10.0.0.1",
+      "x-forwarded-for": "1.2.3.4, 203.0.113.7, 10.0.0.1",
+    });
+    expect(clientIp(h)).toBe("203.0.113.7");
   });
-  it("falls back to x-real-ip, then unknown", () => {
+
+  it("falls back to x-real-ip when Cloudflare's header is absent", () => {
     expect(clientIp(new Headers({ "x-real-ip": "9.9.9.9" }))).toBe("9.9.9.9");
+  });
+
+  /**
+   * AUDIT H67. Proxies append, so the leftmost entry is the one the client
+   * wrote. Taking it handed every caller the bucket they asked for.
+   */
+  it("takes the RIGHTMOST forwarded hop, not the client-supplied leftmost one", () => {
+    const spoofed = new Headers({
+      "x-forwarded-for": "198.51.100.1, 203.0.113.9",
+    });
+    expect(clientIp(spoofed)).toBe("203.0.113.9");
+  });
+
+  it("cannot be given a fresh bucket by rotating the forwarded header", () => {
+    const seen = new Set<string>();
+    for (let i = 0; i < 50; i++) {
+      seen.add(
+        clientIp(
+          new Headers({ "x-forwarded-for": `10.0.0.${i}, 203.0.113.9` })
+        )
+      );
+    }
+    expect([...seen]).toEqual(["203.0.113.9"]);
+  });
+
+  it("throttles everyone rather than no one when it cannot identify the caller", () => {
     expect(clientIp(new Headers())).toBe("unknown");
   });
 });

@@ -32,10 +32,49 @@ function sweep(now: number) {
   for (const [k, b] of store) if (b.resetAt <= now) store.delete(k);
 }
 
+/**
+ * The client's address, as far as our own infrastructure can vouch for it.
+ *
+ * This used to be `xForwardedFor.split(",")[0]` — the LEFTMOST entry. That is
+ * the one value in the whole chain the client writes themselves: proxies
+ * append, so a request carrying `X-Forwarded-For: 1.2.3.4` arrives as
+ * `1.2.3.4, <real client>`, and taking the left gave every request whatever
+ * bucket its sender asked for. Rotating one header defeated every per-IP
+ * limit in the application (AUDIT H67).
+ *
+ * The rule now is to trust only headers our own edge sets and a client
+ * cannot forge through it:
+ *
+ *   1. `CF-Connecting-IP` — Cloudflare sets this to the connecting address
+ *      and overwrites any client-supplied copy. beta.biogrammatics.com is
+ *      behind Cloudflare, so this is the authoritative value in production.
+ *   2. `X-Real-IP` — set by Render's proxy, same guarantee one hop in.
+ *   3. The RIGHTMOST `X-Forwarded-For` entry — the hop nearest us, appended
+ *      by the proxy that handed us the request, rather than the leftmost
+ *      entry the client authored.
+ *
+ * None of these is reachable in local development, where the fallback is a
+ * single shared bucket. That is deliberate: a limiter that cannot identify
+ * callers should throttle everyone rather than no one.
+ */
 export function clientIp(headers: Headers): string {
+  const cf = headers.get("cf-connecting-ip")?.trim();
+  if (cf) return cf;
+
+  const real = headers.get("x-real-ip")?.trim();
+  if (real) return real;
+
   const fwd = headers.get("x-forwarded-for");
-  if (fwd) return fwd.split(",")[0].trim();
-  return headers.get("x-real-ip") ?? "unknown";
+  if (fwd) {
+    const hops = fwd
+      .split(",")
+      .map((h) => h.trim())
+      .filter(Boolean);
+    const nearest = hops[hops.length - 1];
+    if (nearest) return nearest;
+  }
+
+  return "unknown";
 }
 
 export interface RateLimitResult {
@@ -114,4 +153,11 @@ export const RATE_LIMITS = {
   codonSubmit: { name: "codon-submit", limit: 10, windowMs: ONE_HOUR },
   /** Creates a record the team has to triage by hand: bound it per IP. */
   quoteSubmit: { name: "quote-submit", limit: 5, windowMs: ONE_HOUR },
+  /**
+   * Checkout sends a confirmation and can finalize a real Stripe invoice, so
+   * it is a mail and money endpoint, not just a read. Looser than the auth
+   * limits because a customer legitimately retries a declined card or fixes
+   * an address, but bounded per IP and per customer address (AUDIT H63).
+   */
+  checkout: { name: "checkout", limit: 15, windowMs: ONE_HOUR },
 } as const satisfies Record<string, RateLimitRule>;

@@ -325,6 +325,82 @@ describe("checkout: server-side shipping recompute (finding #1)", () => {
   });
 });
 
+describe("checkout: who may order, and on what terms (H63)", () => {
+  const vectorItem = [
+    { productId: "vec_1", productType: "vector", quantity: 1 },
+  ];
+
+  it("refuses an invoice order from a signed-out caller", async () => {
+    vi.mocked(auth).mockResolvedValue(null as never);
+    const res = await POST(
+      makeRequest({
+        shipping,
+        shippingRate: groundRate,
+        paymentMethod: "invoice",
+        items: vectorItem,
+      })
+    );
+    expect(res.status).toBe(401);
+    expect((await res.json()).code).toBe("SIGN_IN_REQUIRED");
+    expect(prisma.order.create).not.toHaveBeenCalled();
+    expect(issueInvoiceForOrder).not.toHaveBeenCalled();
+  });
+
+  it("refuses it before raising anything at Stripe, even with a billing contact", async () => {
+    vi.mocked(auth).mockResolvedValue(null as never);
+    const res = await POST(
+      makeRequest({
+        shipping,
+        shippingRate: groundRate,
+        paymentMethod: "invoice",
+        billingContactEmail: "ap@victim.example",
+        items: vectorItem,
+      })
+    );
+    expect(res.status).toBe(401);
+    expect(issueInvoiceForOrder).not.toHaveBeenCalled();
+    expect(stripe.checkout.sessions.create).not.toHaveBeenCalled();
+  });
+
+  it("allows an invoice order from a signed-in customer", async () => {
+    vi.mocked(auth).mockResolvedValue({
+      user: { id: "user_1", email: "ada@example.com", role: "USER", isTeamLogin: false },
+      expires: "2999-01-01T00:00:00.000Z",
+    } as never);
+    const res = await POST(
+      makeRequest({
+        shipping,
+        shippingRate: groundRate,
+        paymentMethod: "invoice",
+        items: vectorItem,
+      })
+    );
+    expect(res.status).toBe(200);
+    expect(issueInvoiceForOrder).toHaveBeenCalled();
+  });
+
+  it("still allows card checkout without a session", async () => {
+    vi.mocked(auth).mockResolvedValue(null as never);
+    const res = await POST(
+      makeRequest({ shipping, shippingRate: groundRate, items: vectorItem })
+    );
+    expect(res.status).toBe(200);
+  });
+
+  it("establishes an account for every card order, whatever the client asked for", async () => {
+    vi.mocked(auth).mockResolvedValue(null as never);
+    await POST(
+      makeRequest({
+        shipping,
+        shippingRate: groundRate,
+        createAccount: false,
+        items: vectorItem,
+      })
+    );
+    expect(lastStripeArgs().metadata.createAccount).toBe("true");
+  });
+});
+
 describe("checkout: shipping address validation (C62)", () => {
   /**
    * The state field used to be free text. "California" passed validation and
@@ -538,6 +614,24 @@ describe("checkout: quantity validation (finding #9)", () => {
 describe("checkout: pay by invoice", () => {
   const vectorItem = { productId: "v1", productType: "vector", quantity: 1 };
 
+  /**
+   * Terms require a signed-in account (AUDIT H63): the goods ship before the
+   * money arrives, and a session is the only proof this application has that
+   * the customer controls the address. The signed-out case is covered in
+   * "who may order, and on what terms".
+   */
+  beforeEach(() => {
+    vi.mocked(auth).mockResolvedValue({
+      user: {
+        id: "user_1",
+        email: "ada@example.com",
+        role: "USER",
+        isTeamLogin: false,
+      },
+      expires: "2999-01-01T00:00:00.000Z",
+    } as never);
+  });
+
   function invoiceBody(over: Body = {}) {
     return {
       items: [vectorItem],
@@ -548,13 +642,21 @@ describe("checkout: pay by invoice", () => {
     };
   }
 
-  it("lets a guest ask to be invoiced \u2014 there is no approval gate", async () => {
-    // Automating what the team already did by hand for whoever asked; a
-    // credit check here would be new friction that never existed.
-    vi.mocked(auth).mockResolvedValue(null as never);
+  /**
+   * Supersedes "lets a guest ask to be invoiced". Automating what the team
+   * did by hand still stands — there is no credit check and no approval
+   * queue — but the customer must be signed in, because terms ship goods
+   * before payment and a session is this application's only evidence that
+   * the person controls the address (AUDIT H63).
+   */
+  it("needs no approval, but does need a signed-in account", async () => {
     const res = await POST(makeRequest(invoiceBody()));
     expect(res.status).toBe(200);
     expect(issueInvoiceForOrder).toHaveBeenCalledWith("order_1");
+
+    vi.mocked(auth).mockResolvedValue(null as never);
+    const signedOut = await POST(makeRequest(invoiceBody()));
+    expect(signedOut.status).toBe(401);
   });
 
   it("rejects an unrecognised payment method rather than silently charging", async () => {

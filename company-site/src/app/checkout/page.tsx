@@ -32,9 +32,15 @@ export default function CheckoutPage() {
   const { data: session, status } = useSession();
   const { items, total, clearCart } = useCart();
   const [loading, setLoading] = useState(false);
-  const [createAccount, setCreateAccount] = useState(false);
   const [smsOptIn, setSmsOptIn] = useState(false);
   const [paymentMethod, setPaymentMethod] = useState<"card" | "invoice">("card");
+
+  // Signing out, or arriving signed out with a stale selection, must not
+  // leave "invoice" selected: the server rejects it and the customer would
+  // only find out at submit.
+  useEffect(() => {
+    if (!session && paymentMethod === "invoice") setPaymentMethod("card");
+  }, [session, paymentMethod]);
   // Optional: send the invoice somewhere other than the ordering address,
   // which for an institutional buyer is usually accounts payable.
   const [billingContactEmail, setBillingContactEmail] = useState("");
@@ -187,7 +193,6 @@ export default function CheckoutPage() {
                 costCents: shippingCostCents,
               }
             : null,
-          createAccount: !session && createAccount,
           smsOptIn,
           paymentMethod,
           billingContactEmail:
@@ -244,17 +249,11 @@ export default function CheckoutPage() {
                   </Link>{" "}
                   for faster checkout.
                 </p>
-                <label className="flex items-center gap-2">
-                  <input
-                    type="checkbox"
-                    checked={createAccount}
-                    onChange={(e) => setCreateAccount(e.target.checked)}
-                    className="rounded"
-                  />
-                  <span className="text-gray-700">
-                    Create an account for future purchases
-                  </span>
-                </label>
+                <p className="text-gray-700 text-sm">
+                  We will set up an account for the email address you give
+                  below, so you can track this order and download your files.
+                  Paying by invoice requires signing in first.
+                </p>
               </div>
             )}
 
@@ -555,22 +554,47 @@ export default function CheckoutPage() {
                           You will be taken to our payment provider.
                         </span>
                       </label>
-                      <label className="flex items-start gap-2 cursor-pointer">
+                      <label
+                        className={`flex items-start gap-2 ${
+                          session ? "cursor-pointer" : "cursor-not-allowed"
+                        }`}
+                      >
                         <input
                           type="radio"
                           name="paymentMethod"
                           value="invoice"
                           checked={paymentMethod === "invoice"}
                           onChange={() => setPaymentMethod("invoice")}
+                          disabled={!session}
                           className="mt-1"
                         />
-                        <span className="text-sm text-gray-700">
+                        <span
+                          className={`text-sm ${
+                            session ? "text-gray-700" : "text-gray-400"
+                          }`}
+                        >
                           <span className="font-medium">Request an invoice</span>
                           <br />
                           For purchase orders and accounts paying on terms.
                           We email a Net 30 invoice as soon as you place the
                           order, payable by card or bank transfer. Your order
                           ships straight away.
+                          {!session && (
+                            <>
+                              <br />
+                              <span className="text-gray-500">
+                                Because the goods ship before payment, this
+                                needs an account.{" "}
+                                <Link
+                                  href="/auth/signin?callbackUrl=/checkout"
+                                  className="text-blue-600 hover:underline"
+                                >
+                                  Sign in
+                                </Link>{" "}
+                                to pay on terms.
+                              </span>
+                            </>
+                          )}
                         </span>
                       </label>
 

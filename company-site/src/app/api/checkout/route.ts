@@ -7,6 +7,7 @@ import { SHIPPING_PENDING_QUOTE } from "@/lib/order-status";
 import { isStrainPurchasable, isVectorPurchasable } from "@/lib/visibility";
 import { isValidEmail, normalizeEmail } from "@/lib/identity";
 import { validateAddress } from "@/lib/address";
+import { rateLimitResponse, RATE_LIMITS } from "@/lib/rate-limit";
 import { californiaTaxRate, issueInvoiceForOrder } from "@/lib/invoicing";
 import { salesTaxCents } from "@/lib/sales-tax";
 import { notifyInvoiceRequested } from "@/lib/invoice-notification";
@@ -44,12 +45,19 @@ interface ShippingRateInfo {
 
 export async function POST(request: NextRequest) {
   try {
+    // This route sends mail and can raise a real Stripe invoice, so it falls
+    // under the rule every other such endpoint already follows. It was the
+    // one exception (AUDIT H63). A second, address-keyed pass runs once the
+    // customer email is known, so one IP cannot work through a list of
+    // victims and one victim cannot be targeted from many IPs.
+    const ipLimited = rateLimitResponse(RATE_LIMITS.checkout, request.headers);
+    if (ipLimited) return ipLimited;
+
     const session = await auth();
     const {
       items,
       shipping,
       shippingRate,
-      createAccount,
       paymentMethod,
       billingContactEmail,
     } =
@@ -57,6 +65,12 @@ export async function POST(request: NextRequest) {
         items: CheckoutItem[];
         shipping?: ShippingAddress;
         shippingRate?: ShippingRateInfo | null;
+        /**
+         * Accepted and ignored. Account creation is no longer optional: every
+         * card order establishes one, and invoicing requires a session. Older
+         * clients still send it, so it stays in the type rather than
+         * tripping an unknown-field rejection.
+         */
         createAccount?: boolean;
         paymentMethod?: "card" | "invoice";
         billingContactEmail?: string | null;
@@ -114,6 +128,41 @@ export async function POST(request: NextRequest) {
     // Normalize once and use the same value for the order record and Stripe
     // so the webhook's user lookup matches the account row.
     const customerEmail = normalizeEmail(shipping.email);
+
+    const emailLimited = rateLimitResponse(
+      RATE_LIMITS.checkout,
+      request.headers,
+      customerEmail
+    );
+    if (emailLimited) return emailLimited;
+
+    // ── Who may order, and on what terms ──────────────────────────────
+    // Both paths sit behind an email address we can reach. Card checkout
+    // establishes an account if one does not exist, so every order has a
+    // durable record rather than a guest row nobody can chase.
+    //
+    // Terms are stricter: paying by invoice means the goods leave before the
+    // money arrives, so it requires a signed-in session. In this application
+    // a session can only come from clicking a magic link, so it is proof the
+    // customer controls that mailbox — which anonymous checkout never
+    // established (AUDIT H63).
+    //
+    // Worth stating plainly, because it is the limit of this gate: mailbox
+    // control is not identity and not creditworthiness. A disposable address
+    // passes it. What it stops is an invoice being sent to a third party's
+    // accounts-payable address, and it gives every terms order an account to
+    // chase. If first-order losses ever justify it, the next lever is a
+    // value cap on a new account's first invoice order, which belongs here.
+    if (payByInvoice && !session?.user) {
+      return NextResponse.json(
+        {
+          error:
+            "Paying by invoice needs an account. Sign in, or choose card payment.",
+          code: "SIGN_IN_REQUIRED",
+        },
+        { status: 401 }
+      );
+    }
 
     // ── Address ───────────────────────────────────────────────────────
     // Validated and normalised before anything reads it, so tax, the carrier
@@ -497,7 +546,11 @@ export async function POST(request: NextRequest) {
       customer_email: customerEmail,
       metadata: {
         orderId: order.id,
-        createAccount: createAccount ? "true" : "false",
+        // Always true now: a card order either belongs to a signed-in user
+        // or establishes an account for the address it was placed with.
+        // The flag stays in the metadata so a session created before this
+        // change still reads correctly on replay.
+        createAccount: "true",
         shippingPending: shippingPending ? "true" : "false",
       },
     });
