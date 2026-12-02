@@ -106,41 +106,15 @@ services:
         fromDatabase:
           name: biogrammatics-nextjs-db
           property: connectionString
-      # --- Launch origin ---------------------------------------------------
-      # These three turn the beta into the public site. They only make sense
-      # together, which is why they live on this branch rather than being
-      # flipped one at a time in the dashboard: SITE_INDEXABLE without SITE_URL
-      # invites Google to index a hostname that is about to disappear, and
-      # either one without NEXTAUTH_URL mails sign-in links to the old host.
-      #
-      # Order on launch day: cut DNS over to this service first, confirm it
-      # answers on www, then merge. The Blueprint sync applies all three and
-      # restarts the service; `site.ts` reads process.env lazily, so the site
-      # opens on that restart with no rebuild.
       - key: NEXTAUTH_URL
         # LAUNCH CHANGE: from https://beta.biogrammatics.com. Magic-link
         # sign-in emails are built from this. Left on beta, every link sent
-        # after launch lands on the wrong host — and this is the only one of
-        # the three that is already wrong rather than merely absent.
-        value: https://www.biogrammatics.com
-      - key: SITE_URL
-        # LAUNCH CHANGE: new. `siteUrl()` falls back to the beta hostname when
-        # this is unset, so canonical URLs, Open Graph tags and every sitemap
-        # entry name beta until it is set.
-        value: https://www.biogrammatics.com
-      - key: SITE_INDEXABLE
-        # LAUNCH CHANGE: new, and the single flag that decides whether the site
-        # is crawlable at all. Absent or anything but the exact string "true"
-        # serves `Disallow: /` from robots.txt, `noindex, nofollow` in the
-        # document head, and an empty sitemap. "true" lifts all three at once.
+        # after launch lands on the wrong host.
         #
-        # Declared here rather than left in the dashboard (AUDIT H39) so the
-        # most consequential setting on the site is visible to anyone reading
-        # the repo and changes through review. The cost of declaring it: Render
-        # now owns the value, so a dashboard edit is reverted by the next
-        # Blueprint sync. After this merges, change it here.
-        value: "true"
-      # ----------------------------------------------------------------------
+        # This is one of FOUR variables holding the launch origin. The other
+        # three are in "Site identity" below; see the launch note there, which
+        # is the single place that describes the whole flip.
+        value: https://www.biogrammatics.com
       - key: NEXTAUTH_SECRET
         generateValue: true
       - key: RESEND_API_KEY
@@ -178,32 +152,52 @@ services:
         sync: false
 
       # ── Site identity ─────────────────────────────────────────────────
-      # Two variables, one origin. There used to be three: NEXT_PUBLIC_BASE_URL
-      # held the same hostname for Stripe's return URLs and was removed when
-      # checkout moved to siteUrl() (H10). It had to go rather than simply be
-      # declared, because NEXT_PUBLIC_ values are inlined by Next at BUILD
-      # time — in server code as well as client — so the compiled route handler
-      # carried the origin as a string literal and an env change could not
-      # reach it. Restarting the service moved the other two and left that one
-      # on the old host, on the checkout path, where it is least visible.
+      # LAUNCH CHANGE: both below move from beta to www, together with
+      # NEXTAUTH_URL above (web service and worker). Three variables, one
+      # origin. They only make sense as a set, which is why they flip on this
+      # branch rather than one at a time in the dashboard: SITE_INDEXABLE
+      # without SITE_URL invites Google to index a hostname that is about to
+      # disappear, and either without NEXTAUTH_URL mails sign-in links to the
+      # old host.
       #
-      # Everything that needs an absolute URL now reads SITE_URL at request
-      # time through siteUrl()/absoluteUrl(): canonical tags, Open Graph, the
-      # sitemap, robots.txt and Stripe's success and cancel URLs. One variable
-      # to flip, and it takes effect on restart.
+      # Order on launch day:
       #
-      # NEXTAUTH_URL above is the one remaining duplicate of this origin; it
-      # belongs to NextAuth and is read per email, so it also needs no rebuild.
+      #   1. Cut DNS over to this service, confirm it answers on www.
+      #   2. Merge this branch. The Blueprint sync applies all three and
+      #      restarts the service. `site.ts` reads process.env at request
+      #      time, so SITE_URL and SITE_INDEXABLE take effect on that restart,
+      #      and NEXTAUTH_URL is read per email. No rebuild is needed.
       #
-      # Indexing is off here deliberately: until the beta replaces the Wix site
-      # it is a staging copy, and an indexed staging copy competes with
-      # production for the queries production needs to win. Only the exact
-      # string "true" enables it, so this explicit "false" and an unset
-      # variable behave identically.
+      # There used to be a step 3, and a fourth variable. NEXT_PUBLIC_BASE_URL
+      # held this same origin for Stripe's return URLs, and `NEXT_PUBLIC_`
+      # values are inlined by Next at BUILD time — in server code as well as
+      # client — so the compiled checkout handler carried the origin as a
+      # string literal that no restart could reach. The sync would have moved
+      # the other three to www and left Stripe returning customers to beta, on
+      # the checkout path, where it is least visible. Deleted on main in
+      # 710a4a1: checkout builds both URLs from absoluteUrl() and follows
+      # SITE_URL per request like everything else. Closes H10.
+      #
+      # Everything needing an absolute URL now reads SITE_URL at request time
+      # through siteUrl()/absoluteUrl(): canonical tags, Open Graph, the
+      # sitemap, robots.txt and Stripe's success and cancel URLs.
       - key: SITE_URL
-        value: https://beta.biogrammatics.com
+        # `siteUrl()` falls back to the beta hostname when this is unset, so
+        # canonical URLs, Open Graph tags and every sitemap entry name beta
+        # until it is set.
+        value: https://www.biogrammatics.com
       - key: SITE_INDEXABLE
-        value: "false"
+        # The single flag that decides whether the site is crawlable at all.
+        # Absent or anything but the exact string "true" serves `Disallow: /`
+        # from robots.txt, `noindex, nofollow` in the document head, and an
+        # empty sitemap. "true" lifts all three at once.
+        #
+        # Declared in this file rather than left in the dashboard (AUDIT H39)
+        # so the most consequential setting on the site is visible to anyone
+        # reading the repo and changes through review. The cost: Render owns
+        # the value, so a dashboard edit is reverted by the next Blueprint
+        # sync. After this merges, change it here.
+        value: "true"
 
       # ── File delivery (S3) ────────────────────────────────────────────
       # Set by hand in the dashboard and absent from this file, which is the
