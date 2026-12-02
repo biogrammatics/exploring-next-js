@@ -24,9 +24,9 @@ Two remediation rounds have landed since June. In July (`e9c1543`, `877515b`, `8
 
 - **C61 — the three unset secrets.** 🟡 Set in the dashboard 2026-12-01 and now declared in `render.yaml`. Closes on a live order reaching PAID with a real shipping line; Stripe is still in test mode.
 - ~~**C62 — sales tax is not collected when the buyer spells out the state.**~~ ✅ Fixed 2026-12-01 by making the address a validated value rather than four unchecked strings; see C62.
-- **H63 / H64 — anonymous unthrottled checkout that raises real invoices, and unescaped user text in outbound email.** Together, a branded phishing channel.
-- **H65 — an invoiced order that ships before payment never records the payment.**
-- **H66 / H67 — unauthenticated writes grow the orders database without bound, and every per-IP limit is bypassable with one header.**
+- ~~**H63 / H64 — anonymous unthrottled checkout that raises real invoices, and unescaped user text in outbound email.**~~ ✅ Fixed 2026-12-01. Terms now require a signed-in account, checkout is rate-limited per IP and per address, and all seven senders escape through one mailer that also notices a rejected send.
+- ~~**H65 — an invoiced order that ships before payment never records the payment.**~~ ✅ Fixed 2026-12-01. `paidAt` and `writtenOffAt` separate money from fulfilment.
+- ~~**H66 / H67 — unauthenticated writes grow the orders database without bound, and every per-IP limit is bypassable with one header.**~~ ✅ Fixed 2026-12-01. All three traffic tables are pruned, scanner paths collapse to one key, rows are clamped before insert, and the rate-limit key comes from our own edge.
 
 The older blockers below stand, with the noted corrections:
 
@@ -110,7 +110,7 @@ Editing `render.yaml` for C4 triggered the first Blueprint sync since February a
 
 #### 🟠 H37 — No rate limiting on auth, email or job-submission endpoints (supersedes H9)
 
-> **Amended 2026-12-01.** A limiter exists and guards seven routes, but its per-IP key is attacker-controlled (**H67**), and `/api/checkout` — which sends mail and raises Stripe invoices — has no limiter at all (**H63**). Treat the "interim limits" mitigation recorded below as not holding.
+> **Amended 2026-12-01, twice.** The limiter's per-IP key was attacker-controlled and `/api/checkout` had no limiter at all. Both are now fixed (**H67**, **H63**), so the mitigation below does hold against a single client. What remains open is that the store is in-memory and per-process, so it does not survive a restart or bind more than one instance, and `check-email` still returns four distinguishable shapes.
 `send-magic-link`, `check-email`, `account/team` POST, `change-email` and `codon-optimization` POST are unthrottled. `check-email` still returns four distinguishable shapes (primary / team / pending-invite / none), so a customer list can be classified in one pass. Inputs are now validated, but unlimited outbound Resend mail to third parties remains possible.
 **Fix:** per-IP and per-identifier limits (e.g. 5 sends / 15 min) via Upstash Ratelimit or Arcjet in a small `lib/rate-limit.ts`; make `check-email` return a uniform response.
 
@@ -277,7 +277,9 @@ Three distinct abuses: mail-bombing third parties with genuine invoices in the c
 
 The no-approval decision was deliberate (`d920cf3`). The abuse surface it opened was not recorded, and `order-status.ts:31-38` still justifies INVOICED-as-purchased with "the credit decision was already made when the account was approved for terms" — a step that no longer exists.
 
-**Status:** ❌ Open. Rate-limit the route per IP and per billing address; require a session for terms, or cap anonymous invoice orders by value.
+**Status:** ✅ Fixed 2026-12-01 (`26ff1ae`). The route now calls `rateLimitResponse` twice — once per IP, once per customer address — so one IP cannot work through a list of victims and one victim cannot be targeted from many IPs. Both payment paths sit behind an email we can reach: card checkout always establishes an account rather than offering it as a checkbox, and invoicing requires a signed-in session, which in this application can only come from clicking a magic link. The UI disables the invoice option when signed out and says why, rather than failing at submit.
+
+**The limit of this gate, recorded because it is easy to over-read.** Mailbox control is not identity and not creditworthiness; a disposable address passes it. What it stops is an invoice reaching a third party's accounts-payable address, and it gives every terms order a durable account to chase. A value cap on a new account's first invoice order is the next lever if losses ever justify one, and the route comments mark where it goes.
 
 #### 🟠 H64 — Notification emails interpolate customer-controlled text into HTML with no escaping
 `src/lib/order-notification.ts:162, 169, 179, 189-191`; `worker/codon-worker.ts:215, 296, 301, 638, 646`.
@@ -288,7 +290,9 @@ Combined with H63 and H67 this is an unmetered phishing channel: a DKIM-signed m
 
 `src/lib/quote-notification.ts:41` defines `escapeHtml` and applies it correctly. One of four senders escapes.
 
-**Status:** ❌ Open. One shared mailer module with escaping applied at the boundary; see L80.
+**Status:** ✅ Fixed 2026-12-01 (`c730b83`). `src/lib/mailer.ts` owns the client, the from address, `escapeHtml`, and the one place that inspects Resend's returned error. All seven senders go through it. Escaping is applied at the boundary of the order template rather than at each interpolation, so a field added later is safe by default.
+
+**The second half of this finding was the silent failures.** The SDK returns `{ data, error }` and does not throw on a non-2xx or a network error, so every `catch` around a send was dead code for the cases that actually happen, and the magic-link route answered callers with success for mail that was never accepted. Those three auth routes now return 502 when the send is rejected, and the worker no longer stamps `emailSentAt` for a message nobody received.
 
 #### 🟠 H65 — An invoiced order that ships before it is paid never records the payment
 `src/app/api/webhooks/stripe/route.ts:182-191`; `src/lib/order-status.ts:71`.
@@ -297,7 +301,9 @@ Combined with H63 and H67 this is an unmetered phishing channel: a DKIM-signed m
 
 The same no-op applies to `invoice.payment_failed`, `invoice.voided` and `invoice.marked_uncollectible` once the order has left INVOICED, so a written-off invoice leaves a SHIPPED order still counted in `PURCHASED_ORDER_STATUSES` and in dashboard revenue. `handleInvoicePaid` also stores no payment-intent id, so `charge.refunded` and `charge.dispute.created` can never match an invoice-paid order.
 
-**Status:** ❌ Open. This is the concrete form of H51's "separate payment status from fulfilment status", and invoicing makes it the main path rather than a corner.
+**Status:** ✅ Fixed 2026-12-01 (`13a4f2e`). `Order` gains `paidAt` and `writtenOffAt`, both additive so the pre-deploy `db push` applies them cleanly. `invoice.paid` now does two things instead of one: it records the payment against the invoice alone, matching whatever state fulfilment has reached, then separately advances the lifecycle only from a state that has not moved on. A SHIPPED order stays SHIPPED and is now shipped *and* paid. `invoice.voided` and `invoice.marked_uncollectible` stamp `writtenOffAt`, so a shipped order whose invoice was written off is findable.
+
+The paid handler also records the payment intent, which it never did, so a later refund or dispute on an invoice-paid order can match the row. Stripe 20 moved `payment_intent` off `Invoice` onto its payments list, which is where this now reads it; an invoice paid out of band by cheque has none, so it stays optional. The admin order page shows Paid, Awaiting payment, or Written off unpaid beside the status badge.
 
 #### 🟠 H66 — Unauthenticated requests write unbounded permanent rows to the orders database
 `src/proxy.ts:50-65`; `src/lib/request-log-writer.ts:162-185, 203-204`; `prisma/schema.prisma:1416-1430, 1467-1476`.
@@ -306,7 +312,7 @@ Only `RequestLog` is pruned, at `REQUEST_LOG_RETENTION_DAYS = 90`. `DailyTraffic
 
 Related, same files: a flush is all-or-nothing with no per-row validation, and two public inputs can produce a row Postgres rejects — `sanitizeBeaconPath("/\u0000")` returns the NUL byte intact (verified), and `method` is `@db.VarChar(8)` while Node accepts five longer HTTP methods. Either drops up to 5 seconds of buffered log.
 
-**Status:** ❌ Open. Prune or cap both tables, and normalise rows before the batch so one bad value cannot discard the rest.
+**Status:** ✅ Fixed 2026-12-01 (`1ee6af1`). Pruning now covers all three tables: `DailyTraffic` past a two-year window and `UserAgent` rows no raw row points at any more. Scanner path cardinality is collapsed to one sentinel key, so how much of the traffic is scanners still counts while the invented paths do not; `/.well-known` stays exempt for ACME renewals. Rows are normalised once by `toRow` before the batch touches the database, clamping every column and stripping control characters, so neither the beacon's NUL byte nor an over-length HTTP method can discard a batch.
 
 #### 🟠 H67 — `clientIp()` trusts the client-supplied `X-Forwarded-For`, defeating every per-IP limit
 `src/lib/rate-limit.ts:35-39`: `if (fwd) return fwd.split(",")[0].trim();`
@@ -315,7 +321,9 @@ Edge proxies append the observed peer, so a client that sends its own header pro
 
 **This makes H37's and M54's recorded status overstated**: both lean on "interim per-IP limits" as the mitigation, and that mitigation does not hold against one header.
 
-**Status:** ❌ Open. Take the rightmost untrusted hop, or the platform-provided client address. **Confidence:** high on the code, medium on exploitability — Render's edge behaviour was not verified from the repo.
+**Status:** ✅ Fixed 2026-12-01 (`26ff1ae`). `clientIp` now prefers `CF-Connecting-IP`, then `X-Real-IP`, then the **rightmost** forwarded hop, and falls back to a single shared bucket when it cannot identify the caller — a limiter that cannot tell callers apart should throttle everyone rather than no one. A test rotates the header fifty times and asserts one bucket results.
+
+**This restores the mitigation H37 and M54 were leaning on**, which did not hold while the key was client-controlled.
 
 #### 🟠 H68 — The worker's result and failure writes are unguarded, so a stale worker can overwrite a delivered result with a failure
 `worker/codon-worker.ts:477-483` (claim, correctly guarded), `:550-556` (success write), `:595-601` (failure write), `:488-508` (stale sweep).
@@ -449,11 +457,11 @@ Also still true and unchanged from L44: the genetic code table exists in 7 copie
 - [ ] M42 remainder — decide whether production scoring moves off the Twist staging account; `env` is now explicit at every call site, so this is a one-line change plus the four unset `TWIST_PROD_*` values
 - [x] C62 — `lib/address.ts` validates and normalises every address server-side; both forms render from the same tables; `isCaliforniaSale` resolves rather than string-matches — done 2026-12-01
 - [ ] C62 follow-on — the invoice path reuses the stored order address, so it inherits the fix, but confirm against a live invoice once C61's verification order goes through
-- [ ] H63 — rate-limit `/api/checkout` per IP and per billing address; decide whether anonymous Net-30 invoicing stands, and if so cap it by value
-- [ ] H64 — one `lib/mailer.ts` that escapes at the boundary and checks Resend's returned `{ error }`; closes the injection and the silent-failure gap together
-- [ ] H65 — add a payment-status column distinct from fulfilment status, or widen the `invoice.*` handlers to every post-INVOICED state
-- [ ] H67 — stop trusting the leftmost `X-Forwarded-For` hop before relying on any per-IP limit
-- [ ] H66 — prune or cap `DailyTraffic` and `UserAgent`; normalise rows so one bad value cannot drop a batch
+- [x] H63 — rate-limited per IP and per address; terms require a signed-in account, card checkout always establishes one — done 2026-12-01
+- [x] H64 — `lib/mailer.ts` escapes at the boundary and checks the returned error; all seven senders migrated — done 2026-12-01
+- [x] H65 — `paidAt`/`writtenOffAt` added and the `invoice.*` handlers widened; payment intent now recorded for invoice payments — done 2026-12-01
+- [x] H67 — `clientIp` trusts only our own edge — done 2026-12-01
+- [x] H66 — all three tables pruned, probe paths collapsed, rows normalised by `toRow` — done 2026-12-01
 
 **Phase A — Finish production safety (blockers)**
 - [ ] C4 — (recipe corrected per Astra A6) `pg_dump` and prove a restore; inspect the live schema and `_prisma_migrations`; generate the **baseline** as a diff **from an empty database to the verified production schema** (`prisma migrate diff --from-empty --to-url $PROD --script` → `migrations/<ts>_baseline/migration.sql`), reconcile or discard the three January files, `prisma migrate resolve --applied <baseline>`; any remaining difference between production and `schema.prisma` becomes a separate, reviewed migration; prove empty-DB replay and upgrade of a restored copy; only then `preDeployCommand` → `npx prisma migrate deploy`. Use backward-compatible schema changes across overlapping releases — a failed deploy does not roll the schema back.
