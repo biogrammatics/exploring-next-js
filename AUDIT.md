@@ -1,33 +1,45 @@
 # BioGrammatics Company Site — Code Audit
 
 **Target:** `company-site/` (the codebase behind https://beta.biogrammatics.com)
-**Date:** 2026-09-12, amended 2026-09-13 after the independent Codex Astra review (`CODEX_ASTRA.md`) (supersedes the 2026-06-02 audit, preserved in git at `b17b01c`)
+**Date:** 2026-12-01 (third pass). Previously 2026-09-12, amended 2026-09-13 after the independent Codex Astra review (`CODEX_ASTRA.md`); supersedes the 2026-06-02 audit, preserved in git at `b17b01c`.
 **Stack:** Next.js 16 (App Router) · React 19 · TypeScript (strict) · Prisma 7 / PostgreSQL · NextAuth v5 · Stripe · AWS S3 · Twist / Twilio / ShipStation · background codon-optimization worker (~28k LOC incl. scripts)
 
 **Method:** Whole-codebase review, not a diff review. Eight independent finder passes (three line-by-line correctness sweeps split by subsystem — auth/admin, commerce, codon pipeline — plus an authorization-invariant audit, a cross-file producer/consumer trace, and reuse, efficiency and root-cause passes). Every candidate that survived deduplication was independently re-verified against the source before being reported; 13 of 14 verified as confirmed, one as plausible, none refuted. The ten highest-severity findings were then fixed the same day in six themed commits (`e76d61d..9420262`) and this document records the resulting state.
 
-**Baseline at time of writing:** `tsc --noEmit` clean · 196 tests in 19 files passing (`vitest`) · eslint 3 errors, all pre-existing in untouched files (`benchmark-optimizers.ts` ×2, `cart-context.tsx` ×1) · working tree clean on `main`.
+**Baseline at 2026-12-01 (`710a4a1`):** `tsc --noEmit` clean · **559 tests in 37 files** passing (`vitest`, 0.66 s) · eslint 3 errors, all pre-existing in untouched files (`benchmark-optimizers.ts` ×2, `cart-context.tsx` ×1) · 53 pages + 38 API routes (`npm run routes`) · 47 Prisma models · Next 16.3.5 in the lockfile against 16.4.6 latest · working tree clean on `main`.
 
-Findings keep the stable-ID convention from the June audit (`C#` critical, `H#` high, `M#` medium, `L#` low). IDs 1–29 are the June findings; IDs 30+ are new in this review.
+*(September baseline, for comparison: 196 tests in 19 files.)*
+
+Findings keep the stable-ID convention from the June audit (`C#` critical, `H#` high, `M#` medium, `L#` low). IDs 1–29 are the June findings, 30–46 the September pass, 47–60 the Codex Astra review and the November work, and **61–80 the December 2026 review**. Note one historical collision: `L44` and `M44` are different findings. Cite IDs in commit messages.
 
 ---
 
 ## Executive summary
 
-Two remediation rounds have landed since June. In July (`e9c1543`, `877515b`, `8fe8fe2`, `2c06c05`, `cbb80a6`) the payment-integrity criticals were closed: all product types are persisted on the order, shipping is recomputed server-side, the Stripe webhook is payment-aware and idempotent, and a test harness was introduced. On 2026-09-12 this review closed the access-control cluster and a second layer of correctness bugs: admin Server Actions are guarded, team logins no longer inherit the owner's role, product visibility is enforced by one predicate, shipping can no longer be omitted, the codon endpoint is bounded and its worker claims jobs atomically, and admin order views show what was actually bought.
+Two remediation rounds have landed since June. In July (`e9c1543`, `877515b`, `8fe8fe2`, `2c06c05`, `cbb80a6`) the payment-integrity criticals were closed: all product types are persisted on the order, shipping is recomputed server-side, the Stripe webhook is payment-aware and idempotent, and a test harness was introduced. On 2026-09-12 this review closed the access-control cluster and a second layer of correctness bugs: admin Server Actions are guarded, team logins no longer inherit the owner's role, product visibility is enforced by one predicate, shipping can no longer be omitted *in code*, the codon endpoint is bounded and its worker claims jobs atomically, and admin order views show what was actually bought.
 
-**The site is now defensible against the attacks the June audit described, but it is not yet launch-ready.** Six items still block a public launch with real payments. The first was added by the Codex Astra review and was an omission in the original version of this document:
+**Amendment, 2026-12-01.** The December review changed the shape of this list. The commerce path added since September — Stripe invoicing, California sales tax, order confirmation email, a shipping hold, the traffic log, cookie consent and the request wizard — is substantial and mostly well built, but three production secrets were never set (**C61**), so *no order has ever reached PAID on its own and every order ever created carries $0 shipping*. Several items below are therefore marked fixed on code that has never executed against a live carrier or webhook. Re-verify them after C61 is closed.
+
+**The site is not launch-ready.** The blockers, in the order they should be taken:
+
+- **C61 — set the three unset secrets.** Dashboard action, no code. Everything else in commerce is downstream of it.
+- **C62 — sales tax is not collected when the buyer spells out the state.**
+- **H63 / H64 — anonymous unthrottled checkout that raises real invoices, and unescaped user text in outbound email.** Together, a branded phishing channel.
+- **H65 — an invoiced order that ships before payment never records the payment.**
+- **H66 / H67 — unauthenticated writes grow the orders database without bound, and every per-IP limit is bypassable with one header.**
+
+The older blockers below stand, with the noted corrections:
 
 0. **C47 — framework and runtime currency.** Resolved 2026-09-13: Next.js moved from 16.1.6 to 16.3.5 (July release: Server Action CPU DoS CVE-2026-64641 and Server Function endpoint disclosure CVE-2026-64643; August release: AVIF image-optimizer RCE GHSA-2xp9-vwfh-vxw4), and both Render services moved from end-of-life Node 20 to Node 24. Keep this current; see the Astra section for the recurring rule.
 1. **C4 — migrations.** Production schema is still synced by `prisma db push`, now from the web service's pre-deploy command (Render build containers cannot reach the database's internal hostname). `--accept-data-loss` is gone, so a destructive change fails the new instance and the previous release keeps serving, but the migrations directory is frozen at January and `prisma migrate deploy` has not been adopted. Needs production database access to baseline.
-2. **H9 / H37 — no rate limiting** on magic-link, check-email, team invite, change-email or codon submission. Input is now validated and bounded, but unlimited outbound mail and user enumeration remain.
+2. **H9 / H37 — rate limiting.** A limiter now guards seven routes, but **H67 shows the per-IP key is client-controlled**, so the recorded "interim limits" mitigation does not hold; `/api/checkout` has no limiter at all (H63). `check-email` still returns four distinguishable shapes.
 3. **H39 — environment provisioning** (H10 closed 2026-12-01). `render.yaml` now declares the environment the web service reads. Amended 2026-11-30: a full inventory found `SITE_INDEXABLE` and `SITE_URL` undeclared, which made going public a dashboard toggle invisible to the repo; both flip on the `launch-plans` branch alongside a corrected `NEXTAUTH_URL`. Amended 2026-12-01: `NEXT_PUBLIC_BASE_URL` was deleted rather than declared — Next inlines `NEXT_PUBLIC_` values at build time in server code as well as client, so it could not have been flipped at launch without a rebuild; checkout now uses `absoluteUrl()`. Still open: a fail-fast `lib/env.ts` (L27), and `sync: false` entries have no value during the first build after a sync.
-4. **Public-site honesty (Codex 11, 12, 17).** Navigation links to `/subscriptions`, `/services` and `/path-to-protein` 404; the strain "Add to Cart" is an inert placeholder; privacy and cookie pages stamp today's date as "Last updated" and describe practices the code does not implement.
-5. **H38 — the worker has no per-job wall-clock deadline.** The optimizer is synchronous CPU work; the new length and pattern caps bound it, but a single pathological job still blocks the queue until it finishes.
+4. **Public-site honesty (Codex 11, 12, 17).** Partly closed in November: `/path-to-protein` exists, Services points at `/pichia-protein-expression-services`, the Subscriptions link was removed, and the legal dates now come from `LEGAL_DOCUMENT_DATE`. Still open: `/services` is linked from two dashboard pages and 404s, the strain "Add to Cart" is still an inert placeholder, `/privacy` is still boilerplate, and the cookie registry's contents are wrong (**M71**).
+5. **H38 — the worker has no per-job deadline.** Still true, but **H69 corrects the diagnosis**: the optimizer measures 376 ms at the 2,500 aa maximum and is already bounded by intake. The unbounded wait is Twist's untimed `fetch`, which needs `AbortSignal.timeout()`, not a worker thread.
 
 ### Architecture note: authorization is centralized in helpers, not middleware
 
-There is still no `src/proxy.ts` (Next 16's name for `middleware.ts`), and the `authorized` callback in `auth.config.ts` remains dead code. The remediation chose a different mechanism: `src/lib/auth-guards.ts` is the single definition of "who is an admin", and grep confirms it is called by all 12 admin Server Actions, all 19 admin page/layout files, and every admin and Twist API handler. This is robust as long as new routes follow the convention (see `CLAUDE.md`). A `proxy.ts` matcher on `/admin` and `/api/admin` would add defense in depth at low cost and is still recommended.
+**Amended 2026-12-01:** `src/proxy.ts` now exists, but only to log traffic — it is a plain function that never wraps NextAuth's handler, so the `authorized` callback in `auth.config.ts` is still dead code and must stay that way (see CLAUDE.md). The remediation chose a different mechanism: `src/lib/auth-guards.ts` is the single definition of "who is an admin", and grep re-confirmed on 2026-12-01 that it is called by all 12 admin Server Actions, all 22 admin page/layout files, and 25 of 27 admin and Twist API handlers — the two exceptions being the deliberately public file routes, which gate on `isVectorPublic`. **The one gap is `/api/account/profile`, which uses bare `auth()` (M74).** This is robust as long as new routes follow the convention (see `CLAUDE.md`). A `proxy.ts` matcher on `/admin` and `/api/admin` would add defense in depth at low cost and is still recommended.
 
 ### Deploy configuration note (2026-09-12)
 
@@ -64,19 +76,19 @@ Editing `render.yaml` for C4 triggered the first Blueprint sync since February a
 | H14 | No quantity validation | ✅ Fixed | `e9c1543` — positive integer ≤ 1000 |
 | H15 | Uploads: no size limit, no content check; unbounded thumbnail | ❌ Open | `file.size` is stored, never checked; thumbnail still base64 in DB |
 | M16 | Dangling PENDING order on Stripe failure | ❌ Open | Order still created before the Stripe call; catch does not clean up |
-| M17 | No tax | ❌ Open | `taxAmount` never computed |
+| M17 | No tax | 🟡 Partial | **Stale as written; corrected 2026-12-01.** Tax *is* computed — `sales-tax.ts`, `checkout/route.ts:361-380`, `invoicing.ts:413` — for California only, at the seller's rate, on both paths. Two live defects: **C62** (state matched as a two-letter code only) and the display/charge rounding split noted there. The roadmap's "M17 — Stripe Tax" contradicts `sales-tax.ts`, which explains why Stripe Tax was deliberately not used. |
 | M18 | Webhook ignores refunds/disputes | ✅ Fixed | `877515b` |
 | M19 | State-changing GETs (accept-invite, verify-email-change) | ❌ Open | Both still mutate on GET |
 | M20 | Misleading comment in verify-email-change | ✅ Fixed | `78b289e` — route now actually checks team emails |
 | M21 | `notificationEmail` / `proteinName` unvalidated | ✅ Fixed | `273d351` |
 | M22 | Worker claim not atomic; no stale sweep | ✅ Fixed | `273d351` — `updateMany` guarded on PENDING; 30-min stale requeue; graceful SIGTERM |
 | M23 | Free-tier hosting for a transactional store | 🟡 Partial | Postgres is Basic-256mb (no point-in-time recovery); web service and worker are on 0.5c-512mb. Note: a Blueprint sync applies the plans in `render.yaml`, so they must be kept in step with dashboard changes |
-| M24 | No tests; no error/not-found/loading boundaries; no robots/sitemap | 🟡 Partial | 196 tests now cover optimizer core, validation, auth guards, checkout, webhook, admin routes, team routes. **Boundaries and SEO files still absent** |
+| M24 | No tests; no error/not-found/loading boundaries; no robots/sitemap | 🟡 Partial | **559 tests in 37 files** as of 2026-12-01. `robots.ts` and `sitemap.ts` now exist with tests (`463bdc4`). Still absent: `error.tsx`, `not-found.tsx`, `loading.tsx`, and any CI workflow. Coverage gaps: 22 of 38 API routes untested, `lib/path-to-protein.ts` (685 lines) untested, and the worker excluded from the run entirely (**L78**) |
 | L25 | `Math.random()` for ambiguous residues | ❌ Open | `codon-optimization.ts:268-270` |
 | L26 | Unsanitized filename in `Content-Disposition` | ❌ Open | `s3.ts:38` |
 | L27 | `process.env.X!` assertions, no fail-fast `env.ts` | 🟡 Partial | `stripe.ts` fixed: the client is now built on first property access behind a Proxy, so importing it asserts nothing and route tests can import their own handler. **`s3.ts` still asserts `AWS_ACCESS_KEY_ID!` / `AWS_SECRET_ACCESS_KEY!` at module scope**, and there is still no fail-fast `lib/env.ts` |
 | L28 | `.env.example` missing `AWS_*`, `SHIPSTATION_API_KEY` | ❌ Open | Also still documents `AUTH_URL` while code reads `NEXTAUTH_URL` |
-| L29 | Dead/duplicate code (otp.ts, legacy models, scripts) | ❌ Open | See L44 for the current inventory |
+| L29 | Dead/duplicate code (otp.ts, legacy models, scripts) | ❌ Open | See L44 and **L80** for the current inventory; counts re-measured 2026-12-01 and unchanged or worse |
 
 ---
 
@@ -97,10 +109,14 @@ Editing `render.yaml` for C4 triggered the first Blueprint sync since February a
 ### Open
 
 #### 🟠 H37 — No rate limiting on auth, email or job-submission endpoints (supersedes H9)
+
+> **Amended 2026-12-01.** A limiter exists and guards seven routes, but its per-IP key is attacker-controlled (**H67**), and `/api/checkout` — which sends mail and raises Stripe invoices — has no limiter at all (**H63**). Treat the "interim limits" mitigation recorded below as not holding.
 `send-magic-link`, `check-email`, `account/team` POST, `change-email` and `codon-optimization` POST are unthrottled. `check-email` still returns four distinguishable shapes (primary / team / pending-invite / none), so a customer list can be classified in one pass. Inputs are now validated, but unlimited outbound Resend mail to third parties remains possible.
 **Fix:** per-IP and per-identifier limits (e.g. 5 sends / 15 min) via Upstash Ratelimit or Arcjet in a small `lib/rate-limit.ts`; make `check-email` return a uniform response.
 
 #### 🟠 H38 — Worker has no per-job wall-clock deadline
+
+> **Diagnosis corrected 2026-12-01 — see H69.** The optimizer is not the slow part: 376 ms for DP and 479 ms for the beam fallback at the 2,500 aa intake maximum, measured with the real score table. The unbounded wait is `scoreTwist`, whose eight `fetch` calls carry no `AbortSignal`. The fix below (`worker_threads` + `terminate()`) would not touch it.
 `optimizeCodon` is synchronous CPU work called inline in the poll loop (`worker/codon-worker.ts`). Input caps bound the worst case, but a 10,000 aa job with 50 patterns still holds the single worker for its full duration and no `Promise.race` can interrupt synchronous code.
 **Fix:** run the optimizer in a `worker_threads` Worker with `terminate()` on a deadline (e.g. 10 min); mark the job FAILED with a "timed out" reason.
 
@@ -130,6 +146,8 @@ The general lesson, which is the same one C47–M56 taught: the local code path 
 **Fix:** declare each as `sync: false` in `render.yaml`; add a fail-fast `lib/env.ts` (also closes L27).
 
 #### 🟡 M40 — Exclusion patterns are comma-joined in storage, so `{m,n}` quantifiers are unsupported
+
+> **Amended 2026-12-01.** Two consequences worse than "`{m,n}` unsupported": any legacy row written under the column's documented meaning holds enzyme *names* (`"PmeI,SwaI,BsaI"`), which compile to valid regexes that can never match ACGT — so the job completes, emails the customer, and silently applies no constraint. The schema comment still documents that dead meaning. `vectorName` and `goldenGateExclusion` are returned by the `[id]` route but written by nothing.
 The pattern grammar introduced in `273d351` rejects commas with a clear message rather than silently splitting (the pre-fix behaviour), but the project's own `exclusions.txt` uses `TAAC[ACGT]{1,19}[TC]AG`-style patterns that users cannot enter.
 **Fix:** store `excludedEnzymeNames` as a JSON array (or newline-delimited) and split accordingly in the worker.
 
@@ -175,48 +193,253 @@ An independent review of `b18f89a` (`CODEX_ASTRA.md`) ran six adversarial probes
 |----|-------|---------|--------|
 | 🔴 **C47** | A1 | Lockfile pinned Next 16.1.6 despite the July and August 2026 security releases (Server Action DoS, endpoint-ID disclosure, AVIF RCE); both Render services on end-of-life Node 20. | ✅ Fixed — Next 16.3.5, `eslint-config-next` aligned, `@types/node` 24, `engines.node >=24`, Render `NODE_VERSION` 24, clean `next build`. **Recurring rule:** check `npm view next dist-tags` and Node LTS status at the start of every work session. |
 | 🟠 **H48** | A2 | Revoking a team email left the colleague's 30-day session alive; sessions minted before the team flag existed defaulted to "owner" and kept the owner's role. | ✅ Fixed — revocation deletes matching sessions in the same transaction; the adapter re-checks ACTIVE membership on every team-session lookup; `Session.authVersion` (see `src/lib/session-version.ts`) invalidates every pre-versioning session on next use instead of guessing its actor. Everyone signed in before this deploy will be asked to sign in again once. |
-| 🟠 **H49** | A5 | Exclusion motifs are accepted as IUPAC but compiled as literal regex: `GCN` never matches; `[ACGT]{101}` exceeds the 100-base scan window. Optimizer reports success on sequences that violate the requested exclusion. | ❌ Open — needs one shared motif parser (intake + both optimizers) that expands IUPAC, bounds expanded length, derives the scan window from the parsed motifs, and independently validates the final DNA against every exclusion before reporting success. Until then, treat IUPAC codes other than ACGT in user patterns as unsupported. |
+| 🟠 **H49** | A5 | **Measured, not inferred, 2026-12-01.** Probe with an empty score table: `GCN` against 10 alanines yields a COMPLETED job and a "Complete!" email whose output contains 10 matches after IUPAC expansion and 0 by the engine's own regex; `[ACGT]{101}` against 180 bp yields a COMPLETED job whose output the engine's *own* regex matches once — it simply never ran it on the finished sequence. Both reproduce in under a second, and the beam fallback behaves identically. `processJob` writes `result.dnaSequence` straight to COMPLETED with **no verification pass against the requested patterns anywhere**. Original: exclusion motifs are accepted as IUPAC but compiled as literal regex: `GCN` never matches; `[ACGT]{101}` exceeds the 100-base scan window. Optimizer reports success on sequences that violate the requested exclusion. | ❌ Open — needs one shared motif parser (intake + both optimizers) that expands IUPAC, bounds expanded length, derives the scan window from the parsed motifs, and independently validates the final DNA against every exclusion before reporting success. Until then, treat IUPAC codes other than ACGT in user patterns as unsupported. |
 | 🟠 **H50** | A3 | Webhook: a refund or dispute arriving before `checkout.session.completed` matches no order (payment-intent id not yet recorded) yet is written to the ledger, so it can never be retried; and any P2002 was acknowledged as a replay. | 🟡 Partial — the P2002 classification now requires `meta.modelName === "ProcessedWebhookEvent"`; other uniqueness failures return 500 and stay retryable (tested). **Ordering convergence still open:** persist unmatched payment events for reconciliation, resolve orders by session and payment-intent, verify amount/currency, and test paid/refund/dispute permutations against a real database. |
 | 🟠 **H51** | A4 | Admin order PATCH validated against a read then updated by id alone (stale write overwrites a refund); transition table allowed DISPUTED → REFUNDED by hand. | ✅ Fixed — conditional `updateMany` on the expected current status, 409 on mismatch; manual REFUNDED target removed. Longer term: separate payment status from fulfilment status. |
 | 🟡 **H52** | A7 | `PENDING_QUOTE` is a label, not a fulfilment hold; an admin can ship an order whose shipping was never collected, and "no rates" may mean an unsupported destination. | 🟡 Partial — 2026-12-01: the hold is now enforced. `shippingHoldReason` in `lib/order-status.ts` is the single definition of "fit to despatch", and the admin status route refuses SHIPPED and DELIVERED while the sentinel is present, returning 409 `SHIPPING_HOLD` with a reason and writing nothing. PROCESSING and CANCELLED stay open so work can continue. Released only through `POST /api/admin/orders/[id]/shipping`, which records the service and cost under a conditional write on the sentinel, so two admins cannot both apply a figure; the admin page offers that form in place of the old passive notice and says plainly that recording is not collecting. Became load-bearing when invoicing arrived, since an invoiced order ships before payment. **Still open:** checkout continues to accept an order the carrier cannot price rather than offering a quote path, so the hold is a catch rather than a prevention, and "no rates" is still not distinguished from an unsupported destination. |
 | 🟡 **M53** | A6 | The C4 baseline recipe in this document was wrong (diffed production against the desired schema; "safe-by-failure" overstated). | ✅ Fixed in the roadmap text above. |
-| 🟡 **M54** | A8 | Stale-job sweep can requeue a still-running job; no claim token, so a stale worker can overwrite a newer attempt's result. Body-size check runs after JSON parsing; guest email proves format, not ownership. | 🟡 Partial — interim per-IP limits on job submission (H37 below). Claim token / attempt id, heartbeat, retry bound and an interruptible deadline (H38) still open. M22 is downgraded to Partial accordingly. |
+| 🟡 **M54** | A8 | **Amended 2026-12-01 — see H68 for the exact interleaving, and note the failure path is unguarded too, which is worse: a stale worker can stamp FAILED over a delivered result and email the customer a failure notice for a job that succeeded. The recorded status leans on H37's per-IP limits, which H67 shows do not hold.** Stale-job sweep can requeue a still-running job; no claim token, so a stale worker can overwrite a newer attempt's result. Body-size check runs after JSON parsing; guest email proves format, not ownership. | 🟡 Partial — interim per-IP limits on job submission (H37 below). Claim token / attempt id, heartbeat, retry bound and an interruptible deadline (H38) still open. M22 is downgraded to Partial accordingly. |
 | 🟠 **H37** | A1, A8 | No rate limiting (from June H9). | 🟡 Partial — `src/lib/rate-limit.ts`, an in-memory fixed-window limiter, now guards send-magic-link (per IP and per target address), check-email, change-email, team invite and codon submission. Adequate for one instance; replace the store with Upstash/Arcjet before scaling out. `check-email` still returns distinguishable shapes. |
 | 🟡 **M55** | Arch. | Checkout success page does not verify `session_id`; deleting a pending order on Stripe failure would lose the reference if Stripe succeeded but the response was lost. | ❌ Open — replaces M44's "delete on failure" advice: keep the order as a durable attempt, send a stable idempotency key, reconcile uncertain outcomes, clear only confirmed items from the cart. |
 | 🟡 **M56** | Arch. | Worker randomly resolves B/Z/J/X residues and substitutes U/O; `targetOrganism` is accepted but never selects anything. | 🟡 Partial — 2026-09-13: intake and worker now accept only the 20 standard amino acids (plus one trailing `*`); ambiguity codes and U/O are rejected with a per-character explanation shown to the customer, never substituted. Still open: store algorithm version and parameters with the job; reject unknown `targetOrganism` values. Raised from L25. |
 
-| 🟡 **M57** | Legal | `/cookies` was unmodified create-next-app boilerplate describing a different website: Google Analytics cookies (`_ga`, `_gid`, `_gat`), a Marketing category for "ad targeting and campaign measurement", and the promises "Accept or reject non-essential cookies when you first visit" and "Change your cookie preferences at any time". The site set no cookie at all for an anonymous visitor, loaded no third-party script, and had no banner or preferences UI anywhere. Overstating collection is odd; promising a control that does not exist is a representation the site cannot honour, and is what a pharma customer's procurement review checks. | ✅ Fixed — 2026-11-30: `src/lib/consent.ts` is the single source of truth; the policy page, the banner and the script gate all render from it, so they cannot disagree again. Consent is recorded in `cookie_consent` (`<version>:<granted,…>`), versioned like `SESSION_AUTH_VERSION`. No optional category is offered, and no banner shown, unless its technology is actually configured — today nothing is, so the policy says so. |
+| 🟡 **M57** | Legal | **Reopened as 🟡 Partial 2026-12-01 — see M71.** The single-source mechanism is sound and should stand; its *contents* are wrong. The policy names `authjs.session-token` where production sets `__Secure-authjs.session-token`, says "Until you sign out" against a 30-day expiry, and omits the two cookies Auth.js sets for anonymous visitors via the globally mounted `SessionProvider`. Missed because a `curl` of the page never triggers the client-side session fetch. Original finding and fix follow. | 🟡 Partial — mechanism fixed, contents wrong (**M71**) |
+| 🟡 **M57** (orig.) | Legal | `/cookies` was unmodified create-next-app boilerplate describing a different website: Google Analytics cookies (`_ga`, `_gid`, `_gat`), a Marketing category for "ad targeting and campaign measurement", and the promises "Accept or reject non-essential cookies when you first visit" and "Change your cookie preferences at any time". The site set no cookie at all for an anonymous visitor, loaded no third-party script, and had no banner or preferences UI anywhere. Overstating collection is odd; promising a control that does not exist is a representation the site cannot honour, and is what a pharma customer's procurement review checks. | ✅ Fixed — 2026-11-30: `src/lib/consent.ts` is the single source of truth; the policy page, the banner and the script gate all render from it, so they cannot disagree again. Consent is recorded in `cookie_consent` (`<version>:<granted,…>`), versioned like `SESSION_AUTH_VERSION`. No optional category is offered, and no banner shown, unless its technology is actually configured — today nothing is, so the policy says so. |
 
 | 🟠 **H58** | Infra | Render Postgres accepts connections from any address on the internet. Observed in the dashboard 2026-11-30: Inbound IP Restrictions inherit a workspace-level rule of `0.0.0.0/0` ("everywhere") with no Postgres-specific rules set, so the external endpoint is reachable from anywhere and the password is the only barrier. Postgres does not rate-limit authentication attempts, so this turns any credential disclosure — a leaked `.env`, a shared connection string, a stolen laptop — into immediate remote access to customer orders, emails and sessions, with no network boundary to cross. | ✅ Fixed — 2026-12-01. A Postgres-specific rule of `192.0.2.1/32` (TEST-NET-1, RFC 5737: reserved, never routable, so nothing can originate from it) now replaces the inherited workspace rule, and it is declared as `ipAllowList` in `render.yaml` so a Blueprint sync can only enforce it. Per-datastore rules need no plan upgrade — Render's docs say "All workspaces"; only workspace/service/environment rules require Scale or Enterprise, which is the padlock on that settings page and a red herring here. Neither service is affected: `DATABASE_URL` comes from `fromDatabase.property: connectionString`, the *internal* hostname, and the list governs only the external URL. Ad-hoc work goes through Shell or a One-Off Job.<br><br>**The verification is the part worth keeping.** Render terminates TCP and the TLS negotiation at an edge proxy *before* applying this list, so `nc -z host 5432` succeeds and a Postgres SSLRequest still answers `S` regardless of whether external access is permitted. Both were read as "still open" three times running while the database was in fact shut. Only a real connection attempt reaches the filter: send a StartupMessage with a deliberately invalid user and the connection closes with no reply. Measured three for three on 2026-12-01, with `/`, `/vectors`, `/strains` and `/api/health` all returning 200 throughout.<br><br>**Caveat on the original finding.** The `0.0.0.0/0` recorded above was the *workspace-level* rule displayed on the database's own Networking page; the Postgres-specific list was empty. Because the shallow probes above cannot distinguish open from shut, it was never established that the empty list actually permitted external connections — it may have been internal-only all along. The explicit rule is kept regardless: a measured, declared state beats an ambiguous default. |
 
 | 🟡 **M59** | UI | Every `/admin` page heading renders directly onto the background video. `admin/layout.tsx` gives `main` no surface of its own, so any content outside a white panel — which in practice is each page's `<h1>` and its subtitle — is `text-gray-900` on dark footage and reads as an invisible smudge. Same class as the auth-page failure fixed in d0c72c6, and it has been there as long as the admin section has. | ✅ Fixed — 2026-11-30: `bg-gray-50` on the layout's `main`, matching the sidebar, so the admin area is one continuous console and the video is confined to the public site. Fixes every admin page at once rather than per heading; the interim `text-white` workaround on `/admin/traffic` was reverted in the same commit. Measured on `/admin/traffic` afterwards: heading contrast 38.2:1, and no admin `main` is transparent. |
-| 🟠 **M60** | Bug | `/api/files/[fileId]/download` does not exist. `src/app/account/dashboard/vectors/[id]/page.tsx:227` and `:265` link to it for every vector file and every shipped-lot file, so a customer who has paid and is looking at their own purchase gets a 404 on each download. There is no customer-facing file delivery route at all — only `/api/admin/files/[fileId]/download`. The entitlement query on those pages is correct; it is the route behind the link that was never built. | ❌ Open — found 2026-12-01 while adding invoicing. Entitlement is already computed from `PURCHASED_ORDER_STATUSES`, so the route needs the same check plus the S3 presign that the admin route already does. Until it exists, every change to who may download files (including INVOICED orders now counting as purchased) is a no-op. |
+| 🟠 **M60** | Bug | `/api/files/[fileId]/download` does not exist. `src/app/account/dashboard/vectors/[id]/page.tsx:227` and `:265` link to it for every vector file and every shipped-lot file, so a customer who has paid and is looking at their own purchase gets a 404 on each download. There is no customer-facing file delivery route at all — only `/api/admin/files/[fileId]/download`. The entitlement query on those pages is correct; it is the route behind the link that was never built. | ❌ Open — found 2026-12-01 while adding invoicing. **Correction 2026-12-01: entitlement is *not* already correct on the pages behind these links.** `account/dashboard/vectors/[id]/page.tsx:18-57` and `strains/[id]/page.tsx:18-46` check ownership only (`order.userId !== session.user.id`), not order status, so file links render for PENDING, CANCELLED and REFUNDED orders; only the list pages filter on `PURCHASED_ORDER_STATUSES`. Building the route "with the same check" would copy the gap. The new route needs an explicit `PURCHASED_ORDER_STATUSES` check plus the S3 presign the admin route already does. Until it exists, every change to who may download files (including INVOICED orders now counting as purchased) is a no-op. |
 
 Astra also confirmed, and this audit adopts: keep authorization beside data access rather than adding a blanket proxy; keep the Next.js monolith plus worker; do not make every optional integration's secret mandatory in every service; treat `SECURITY_README.md` as an unimplemented proposal (M41).
 
 ---
 
+## December 2026 review — findings and status
+
+**Method.** Whole-codebase review of `b18f89a`..`710a4a1` (41 commits, +13,726/-584 lines since the September pass), run as four parallel subsystem finders — documentation drift, the money path, the traffic/consent subsystem, the request wizard and job queue — with every headline claim independently re-verified against the source before it was recorded here. Probes were read-only: no database was queried, no Stripe or ShipStation call was made, no browser was driven. Claims about live production state, real Stripe event ordering, and how Render populates `X-Forwarded-For` are reasoned from code and are marked below where that matters.
+
+**Coverage caveat, and it is a real one.** The finder assigned to the codon pipeline and the strain wizard was terminated by Fable 5.2's safeguards with a `[bio]` classifier hit, on a task that reads TypeScript doing string substitution. The session's own turn was stopped by a safety classifier at the same moment. H68, H69 and the H49 measurement below exist only because the session was switched to Opus and the finder relaunched. **Any session reviewing the worker, the optimizers, `lib/path-to-protein.ts` or `lib/codon-optimization.ts` should expect the same block under Fable 5.2, and should treat a terminated finder as a coverage gap rather than a clean pass.** A blocked agent fails loudly; a model that quietly steers around a biology-adjacent file produces a report that looks complete and is not.
+
+### 🔴 Critical
+
+#### 🔴 C61 — Three production secrets were declared but never set, and the commerce path has never worked end to end
+`render.yaml:88-107` and `:189-212`. Recorded in the file's own comments on 2026-12-01 while declaring the environment (`d286f80`), but not carried into this audit until now.
+
+- `STRIPE_WEBHOOK_SECRET` — never set, so `constructEvent` threw on every delivery and the route answered 400 to all of them. **No order has ever reached PAID on its own.** Invoices send and then never settle.
+- `SHIPSTATION_API_KEY` — never declared and never set. `getQuotedRates` throws, checkout treats the carrier as unavailable, and **every order ever created carries $0 shipping and the `SHIPPING_PENDING_QUOTE` sentinel.** Measured against a real Stripe invoice on 2026-12-01, which went out with no shipping line at all.
+- Worker `TWIST_AUTH_TOKEN` / `TWIST_END_USER_TOKEN` — the worker service declares five variables and these are not among them, so `getHeaders()` throws inside `scoreTwist` and every job silently records `twistScore: null`.
+
+This supersedes the "What's genuinely solid" claim that shipping "can no longer be omitted": the guard is correct in code and has never been exercised, because the carrier call has always failed. Fixing this is a dashboard action, not a code change, and it must come before any other commerce work — several findings below are currently masked by it.
+
+**Status:** ❌ Open. Set all three in the Render dashboard, then re-run the H52 and C2 verification against a live order.
+
+#### 🔴 C62 — California sales tax is skipped whenever the buyer spells the state out
+`src/lib/sales-tax.ts:52-54`; the field is free text at `src/app/checkout/page.tsx:409-417`; the server validates only zip and country at `src/app/api/checkout/route.ts:265`.
+
+`isCaliforniaSale` matches `state === "CA"` after trim and upper-case. Measured on a $1,000 order:
+
+| Entered state | Tax charged |
+|---|---|
+| `CA`, `ca`, `" Ca "` | $77.50 |
+| `California`, `california`, `Calif.`, `CA.` | $0.00 |
+
+A San Diego buyer who types "California" is shown and charged no tax on both the card and invoice paths, and `Order.taxAmount` is stored as 0. The seller still owes it. The module comment claiming "the checkout form submits ISO codes" is true for country only; profile prefill carries whatever the user previously stored.
+
+**Status:** ❌ Open. Constrain the field to a US state select, normalise known spellings server-side, and reject an unrecognised US state rather than defaulting to no tax.
+
+### 🟠 High
+
+#### 🟠 H63 — `/api/checkout` is anonymous, unthrottled, and raises real Stripe invoices to any address
+`src/app/api/checkout/route.ts:44-90` and `:419-431`; `src/lib/invoicing.ts:329-341`.
+
+The route never calls `rateLimitResponse`, which breaks the CLAUDE.md rule that every mail-sending endpoint calls it first; seven other routes comply. With `paymentMethod: "invoice"` a single unauthenticated POST creates an Order, creates or reuses a Stripe customer found by email, finalizes and sends a real Stripe invoice to an arbitrary `billingContactEmail`, sends a Resend confirmation to an arbitrary `shipping.email`, and leaves the order INVOICED — which `ADMIN_ORDER_TRANSITIONS` treats as shippable and `PURCHASED_ORDER_STATUSES` counts as a purchase.
+
+Three distinct abuses: mail-bombing third parties with genuine invoices in the company's name; naming a real institution's AP address as the billing contact while shipping to the attacker; and ordering goods on Net 30 with no credit limit, address verification, or order-value cap. If the victim's Stripe customer has no address, `customers.update` also overwrites its name with the attacker's.
+
+The no-approval decision was deliberate (`d920cf3`). The abuse surface it opened was not recorded, and `order-status.ts:31-38` still justifies INVOICED-as-purchased with "the credit decision was already made when the account was approved for terms" — a step that no longer exists.
+
+**Status:** ❌ Open. Rate-limit the route per IP and per billing address; require a session for terms, or cap anonymous invoice orders by value.
+
+#### 🟠 H64 — Notification emails interpolate customer-controlled text into HTML with no escaping
+`src/lib/order-notification.ts:162, 169, 179, 189-191`; `worker/codon-worker.ts:215, 296, 301, 638, 646`.
+
+Probe on the order confirmation with `shippingName` set to an anchor tag and `poNumber` set to a script tag: both survive into the HTML body verbatim. `shippingName`, `shippingAddress1/2`, `shippingCity`, `shippingState`, `shippingZip` and `shippingCountry` come straight from the request body with no character validation. The worker's job emails do the same with `proteinName`, which `sanitizeProteinName` strips only of control characters.
+
+Combined with H63 and H67 this is an unmetered phishing channel: a DKIM-signed message from `noreply@links.biogrammatics.com`, in company branding, carrying an attacker's link, delivered to any address.
+
+`src/lib/quote-notification.ts:41` defines `escapeHtml` and applies it correctly. One of four senders escapes.
+
+**Status:** ❌ Open. One shared mailer module with escaping applied at the boundary; see L80.
+
+#### 🟠 H65 — An invoiced order that ships before it is paid never records the payment
+`src/app/api/webhooks/stripe/route.ts:182-191`; `src/lib/order-status.ts:71`.
+
+`handleInvoicePaid` matches `status: { in: ["INVOICED", "PAYMENT_FAILED"] }`, but `INVOICED: ["PROCESSING", "SHIPPED", "CANCELLED"]` permits shipping first, which is the designed flow for terms. Pay on day 25 and the update matches zero rows, the event is written to `ProcessedWebhookEvent`, and 200 is returned. The order stays SHIPPED forever. There is no `paidAt` or payment-status column, so a shipped-and-paid order is indistinguishable from a shipped-and-unpaid one.
+
+The same no-op applies to `invoice.payment_failed`, `invoice.voided` and `invoice.marked_uncollectible` once the order has left INVOICED, so a written-off invoice leaves a SHIPPED order still counted in `PURCHASED_ORDER_STATUSES` and in dashboard revenue. `handleInvoicePaid` also stores no payment-intent id, so `charge.refunded` and `charge.dispute.created` can never match an invoice-paid order.
+
+**Status:** ❌ Open. This is the concrete form of H51's "separate payment status from fulfilment status", and invoicing makes it the main path rather than a corner.
+
+#### 🟠 H66 — Unauthenticated requests write unbounded permanent rows to the orders database
+`src/proxy.ts:50-65`; `src/lib/request-log-writer.ts:162-185, 203-204`; `prisma/schema.prisma:1416-1430, 1467-1476`.
+
+Only `RequestLog` is pruned, at `REQUEST_LOG_RETENTION_DAYS = 90`. `DailyTraffic` is keyed `@@id([day, channel, botName, path])` on the requester-chosen path, and `UserAgent` is uniquely keyed on the requester-chosen string. Neither is ever deleted. A scanner requesting random paths with random user-agents adds one permanent row to each per novel value, on the same 5 GB instance that serves checkout and sessions, with autoscaling off. Ordinary probe sweeps already leave permanent per-path rows. Each novel user-agent also costs one sequential `await prisma.userAgent.upsert` before any row in the batch is written.
+
+Related, same files: a flush is all-or-nothing with no per-row validation, and two public inputs can produce a row Postgres rejects — `sanitizeBeaconPath("/\u0000")` returns the NUL byte intact (verified), and `method` is `@db.VarChar(8)` while Node accepts five longer HTTP methods. Either drops up to 5 seconds of buffered log.
+
+**Status:** ❌ Open. Prune or cap both tables, and normalise rows before the batch so one bad value cannot discard the rest.
+
+#### 🟠 H67 — `clientIp()` trusts the client-supplied `X-Forwarded-For`, defeating every per-IP limit
+`src/lib/rate-limit.ts:35-39`: `if (fwd) return fwd.split(",")[0].trim();`
+
+Edge proxies append the observed peer, so a client that sends its own header produces `spoofed, realIp` and the first entry wins. Rotating the header gives every request a fresh bucket. This defeats the per-IP half of every limit in the app, including `check-email` and `codonSubmit`, which have no address-keyed second pass at all. `/api/traffic` and the proxy logger are limited only this way, so traffic figures are forgeable without bound.
+
+**This makes H37's and M54's recorded status overstated**: both lean on "interim per-IP limits" as the mitigation, and that mitigation does not hold against one header.
+
+**Status:** ❌ Open. Take the rightmost untrusted hop, or the platform-provided client address. **Confidence:** high on the code, medium on exploitability — Render's edge behaviour was not verified from the repo.
+
+#### 🟠 H68 — The worker's result and failure writes are unguarded, so a stale worker can overwrite a delivered result with a failure
+`worker/codon-worker.ts:477-483` (claim, correctly guarded), `:550-556` (success write), `:595-601` (failure write), `:488-508` (stale sweep).
+
+The claim is an atomic `updateMany` on PENDING. Both writes afterwards are plain `update({ where: { id } })` with no claim token, attempt id, or status re-read. Interleaving: worker A claims a job and blocks in `scoreTwist`; a deploy SIGTERMs A, which deliberately lets the in-flight job continue; worker B's startup sweep requeues the job after 30 minutes without clearing `dnaSequence`; B re-runs it, writes COMPLETED and emails the customer; A finally returns and writes COMPLETED again with a second email, or writes FAILED over B's good result and emails a failure notice for a job that succeeded. Last writer wins and the writers are not ordered. `sendNotificationEmail` stamps `emailSentAt` unconditionally too.
+
+**Status:** ❌ Open. M54's description is right but it omits the failure path, which is the worse direction.
+
+#### 🟠 H69 — The unbounded wait is Twist's untimed `fetch`, not the optimizer — H38 is correctly open but wrongly diagnosed
+`src/lib/twist.ts` has 8 `fetch(` calls and 0 `AbortSignal`/`signal:` occurrences (verified). Called from `worker/codon-worker.ts:545`, before the result is persisted.
+
+Measured ceilings for the synchronous transform at the 2,500 aa intake maximum, with the real score table and exclusions file:
+
+| Path | Time |
+|---|---|
+| DP optimizer, 2,500 aa | 376 ms |
+| Beam-search fallback, same | 479 ms |
+| DP with 50 patterns at the 64-char ceiling | under 1 s extrapolated |
+
+So `MAX_PROTEIN_LENGTH = 2500` and `MAX_EXCLUSION_PATTERNS = 50` already bound the thing H38 describes, and its "10,000 aa with 50 patterns" case is no longer reachable through intake. What is unbounded is `scoreTwist`: no fetch timeout, plus up to six 5-second sleeps. An endpoint that accepts the connection and never responds parks the single worker indefinitely, and because the result write is downstream of that `await`, a job whose optimization already succeeded is never marked COMPLETED and the customer is never told. This is also what makes H68's 30-minute precondition reachable.
+
+**Status:** ❌ Open, superseding H38's diagnosis. The prescribed `worker_threads` + `terminate()` fix addresses the part that is already fast. The actual fix is `AbortSignal.timeout()` on the Twist fetches and a `Promise.race` around `scoreTwist`.
+
+### 🟡 Medium
+
+#### 🟡 M70 — Traffic classification counts scripts as people, and referrer matching is a substring test
+`src/lib/request-log.ts:325` and `:373-375`.
+
+Verified by probe. `isPageRequest` admits header-less requests so crawlers get in, but `classifyRequest` never learns that, so anything outside the token tables lands in a human channel: `axios/1.7.2`, `okhttp/4.12.0`, `facebookexternalhit/1.1` and `GoogleOther` all classify as `DIRECT`. Separately `SEARCH_REFERRER_HOSTS.some((h) => from.includes(h))` returns `SEARCH_REFERRAL` for `mail.google.com`, `docs.google.com`, `www.plumbing.com` and `google.evil.example`. The AI referrer list correctly uses `===`/`endsWith`; the search list does not.
+
+The "People" and "Visits from AI" figures on `/admin/traffic` are inflated by exactly this, and a customer clicking a link in a quote email counts as search traffic. The dashboard's purpose is to answer which assistants read the site and whether that becomes visits; it currently cannot.
+
+**Status:** ❌ Open. Pass the header into `classifyRequest` and use one host-matching helper for both referrer lists.
+
+#### 🟡 M71 — The cookie policy does not match the cookies actually set, reopening M57
+`src/lib/consent.ts:126-147` against `src/app/api/auth/verify-magic-link/route.ts:129-138` and the globally mounted `AuthSessionProvider` at `src/app/layout.tsx:75`.
+
+Three mismatches on a page that states it "is generated from the same code that does the storing, so it cannot drift out of date":
+
+- Policy names `authjs.session-token`; production sets `__Secure-authjs.session-token`.
+- Policy says the lifetime is "Until you sign out"; the cookie carries a 30-day `expires`.
+- `<SessionProvider>` fetches `/api/auth/session` on every page mount, and Auth.js answers anonymous visitors with `__Host-authjs.csrf-token` and `__Secure-authjs.callback-url`. Neither is listed.
+
+M57's structural fix is sound and should stand; the registry contents are wrong. The reason it was missed is that a `curl` of the page never triggers the client-side session fetch.
+
+**Status:** 🟡 Partial — M57's mechanism is fixed, its content is not. `/privacy` is still boilerplate describing passwords, password hashing and marketing cookies the site does not have, which Codex 17 already covers.
+
+#### 🟡 M72 — Submitted sequences are kept indefinitely and a guest job link never expires
+`src/app/api/codon-optimization/[id]/route.ts:62-78`; no deletion path for `CodonOptimizationJob` or `ServiceQuote` outside an admin's manual one.
+
+The access rule itself is sound: owned jobs require owner-or-admin and correctly exclude team logins, guest jobs fall through to id-as-bearer-token, the id is `@default(uuid())`, and sequences are withheld until COMPLETED. What is missing is a lifetime. There is no expiry column and no pruning, in a codebase that does prune its traffic log. Anyone who later obtains a forwarded email or a browser-history entry has permanent read access to that customer's sequence. The quote acknowledgement email tells customers their sequence is "treated as confidential and used only to prepare your quote".
+
+**Status:** ❌ Open. `WIZARD_REVIEW.md:206-211` raises this as the decision to settle before the first customer pastes a sequence, and it has not been settled. Adjacent to M41 but a different gap.
+
+#### 🟡 M73 — Both public POST routes buffer an unbounded request body before any size check
+`src/app/api/path-to-protein/route.ts:66` and `src/app/api/codon-optimization/route.ts:40` both call `await request.json()` before reading `Content-Length`. Route handlers have no equivalent of the Server Action `bodySizeLimit`, and `next.config.ts` sets none. Every cap that exists runs after the whole payload is in memory. M54 records this for the codon route; the wizard route is newer and reproduced the pattern.
+
+**Status:** ❌ Open.
+
+#### 🟡 M74 — `/api/account/profile` bypasses `requireUser()`, skips the team-login check, and returns the whole User row
+`src/app/api/account/profile/route.ts:7, 35, 48-53`. Both handlers use bare `auth()`. The PUT has no `isTeamLogin` rejection, so a colleague signed in through an owner's authorized email can rewrite the owner's name, phone and shipping address — the address used for orders. It then returns the result of `prisma.user.update` unselected, so `role`, `stripeCustomerId` and every other column go to the client.
+
+The nine `/account` pages also use bare `auth()`; `requireUserPage` has zero callers.
+
+**Status:** ❌ Open. Convention violation with a real consequence; see L80.
+
+#### 🟡 M75 — Cancelling an order voids nothing at Stripe
+`src/app/api/admin/orders/[id]/route.ts:93-96` writes `data: { status: next }` and nothing else. `voidInvoice` appears once in the tree, on an internal race path; `checkout.sessions.expire` appears nowhere. Cancel an INVOICED order and the invoice stays open, so AP can pay it weeks later; `invoice.paid` then matches nothing, is recorded in the ledger, and returns 200. Money is collected against a cancelled order with no flag. The same holds for a PENDING order with a live session for up to 24 hours. Conversely, voiding an invoice in the Stripe dashboard to reissue a corrected one auto-cancels the order, and CANCELLED is terminal.
+
+**Status:** ❌ Open.
+
+#### 🟡 M76 — The invoice goes to the stored Stripe customer's address, not the one resolved for this order
+`src/lib/invoicing.ts:304-308, 327-350`. `billingContactEmail` is used only when a customer is created or looked up. Once `User.stripeCustomerId` is set it is ignored, so a second order's AP address has no effect and invoices keep going to the first one, while the confirmation says an invoice "has been emailed to you separately". `Order.billingContactEmail` is stored and displayed but inert for returning customers, and `User.billingContactEmail` is read but never written.
+
+**Status:** ❌ Open.
+
+#### 🟡 M77 — Recording shipping after invoicing rewrites `Order.total` above what Stripe billed
+`src/app/api/checkout/route.ts:419-421` issues the invoice unconditionally, including when `shippingPending` is set, so the shipping line is omitted. `src/app/api/admin/orders/[id]/shipping/route.ts:100-106` then recomputes `total = subtotal + cost + taxAmount` on any status, including INVOICED, PAID, CANCELLED and REFUNDED. That contradicts the webhook's "the charge wins" rule, inflates dashboard revenue, and shows the customer a total nobody billed.
+
+**Status:** ❌ Open. This is the remainder of H52: the hold itself works, but the order is invoiced before the hold is resolved.
+
+### 🟢 Low
+
+#### 🟢 L78 — The production worker is excluded from both the typecheck and the test run
+`tsconfig.json:33` is `"exclude": ["node_modules", "worker"]` and `vitest.config.ts:7` is `include: ["src/**/*.test.ts"]`. The 755-line `worker/codon-worker.ts` is therefore never type-checked and has no tests, while `src/` is clean on both. Codex recommendation 19 asked for worker typechecking in September. H68 and H69 both live in that file.
+
+**Status:** ❌ Open. Give the worker its own `tsconfig.worker.json` in the lint/typecheck script; add the queue lifecycle to the test run.
+
+#### 🟢 L79 — Documentation has drifted far enough to mislead, and four files claim ownership of the same facts
+Both READMEs were last edited 2026-09-13 and are substantially wrong. Root `README.md`: "Next.js 16.1.1" against 16.3.5; "Node.js 20+" against `engines.node >=24`; a mangled Deployment section with a leftover bullet duplicating the line above it; a structure tree missing roughly 15 directories; features described as existing that do not, including subscriptions, quote generation and a six-step service funnel; and a To-Do listing rate limiting, tests and order-confirmation email as outstanding when all three shipped. `company-site/README.md`: a "Commerce Architecture (Building)" section describing a quote-PDF system that does not exist while the invoicing that does exist works differently; a webhook list naming 5 events against 11 handled; "44 Prisma models" against 47; a To-Do listing the cart, ShipStation, Stripe Checkout and `stripeCustomerId` as pending when all are built.
+
+Three separate To-Do lists plus this roadmap disagree on the same items. `CODEX_ACTIONS.md` is 42 commits behind and contradicts this file on tax, sitemap/robots, legal dates and the test count.
+
+**Status:** ❌ Open. Proposed ownership: root README becomes a short pointer; `company-site/README.md` owns setup, architecture and deployment; `.env.example` and `render.yaml` are the only env inventories; this file owns defects and the roadmap; `TODO.md` owns the feature backlog; `CODEX_ACTIONS.md` gets a "historical, superseded by AUDIT.md" banner rather than an update; `MIGRATION_PLAN.md` and `SECURITY_README.md` get the same banner or deletion.
+
+#### 🟢 L80 — Shared modules are written and then not adopted
+The pattern behind M74, H64 and much of L44.
+
+| Helper | Intended scope | Actual |
+|---|---|---|
+| `lib/money.ts` | all currency formatting | 2 importers; `formatPrice` still declared 21 times, `formatDate` 17 times |
+| `requireUserPage` | account page guards | 0 callers; 9 account pages use bare `auth()` |
+| `order-status.ts` labels/colours | one status vocabulary | 5 copied colour maps elsewhere; `admin/users/[id]/page.tsx:78` hard-codes a 3-status array |
+| `quote-notification.ts` `escapeHtml` | email escaping | private to that module; 3 other senders escape nothing |
+
+`auth-guards.ts` is the counterexample and it held: every admin page, handler and Server Action goes through it with no drift. Copy that pattern — a convention entry in CLAUDE.md plus a test that asserts the helper is the only implementation.
+
+Also still true and unchanged from L44: the genetic code table exists in 7 copies across `src/lib` and `worker/`, `parseExclusionPatterns` in 3 that have already diverged on whether they skip FASTA header lines, `translateDna` in 3, `new Resend(` in 7 with the same from-address fallback repeated each time, and 6 library modules with zero importers totalling roughly 1,850 lines.
+
+---
+
 ## What's genuinely solid (keep it this way)
 
-- **Server-authoritative pricing and shipping.** Product prices come from the DB; shipping is quoted by the server for the submitted address and can no longer be omitted; persisted totals are asserted against Stripe line items.
-- **Webhook integrity.** Signature verification on the raw body, `payment_status` gate, processed-event table, conditional state transitions, refund/dispute/async-failure handling — all inside one transaction.
-- **One authorization vocabulary.** `auth-guards.ts` is called by every admin action, page and handler; team sessions can never be admin; tests cover anonymous / user / admin / super-admin / team-login for the guard and for representative routes.
+- **Server-authoritative pricing.** Product prices come from the DB and persisted totals are asserted against Stripe line items. *Shipping: the server-side quote and the hold are correct in code but have never executed — `SHIPSTATION_API_KEY` was never set, so every order to date took the carrier-unavailable branch (C61).*
+- **Webhook integrity, as written.** Signature verification on the raw body, `payment_status` gate, processed-event table, conditional state transitions, refund/dispute/async-failure handling, and five `invoice.*` events — all inside one transaction. *Never exercised in production: `STRIPE_WEBHOOK_SECRET` was never set, so every delivery was rejected at the signature check (C61). H65 is a real gap in the logic itself.*
+- **One authorization vocabulary, and it held.** `auth-guards.ts` is called by every admin action, page and handler, with no drift across 20 new admin pages; team sessions can never be admin; tests cover anonymous / user / admin / super-admin / team-login. *The single exception is `/api/account/profile` (M74).* This is the pattern the other shared modules failed to achieve (L80).
 - **One identity vocabulary.** `normalizeEmail` on every create/match path; case-insensitive re-linking for legacy rows.
 - **One visibility vocabulary.** `visibility.ts` predicates and `PURCHASED_ORDER_STATUSES` replace copied literals.
-- **Bounded scientific intake.** Length cap, pattern grammar that cannot backtrack catastrophically, sanitized names, validated notification email, unguessable job ids, atomic claims with stale recovery.
+- **Bounded intake on the job queue.** Length cap, pattern grammar that cannot backtrack catastrophically, validated notification email, unguessable job ids, and a genuinely atomic claim. *The transform is fast — 376 ms at the maximum input (H69). But the patterns accepted are not the patterns enforced (H49), the writes after the claim are unguarded (H68), and "sanitized names" means control characters only, not HTML (H64).*
 - **Deploy no longer silently destroys data**, and `npm run build` cannot touch a database.
-- **Test suite exists and is fast** (196 tests, ~0.4 s), with fixtures and a documented mocking pattern.
+- **Test suite exists and is fast:** 559 tests in 37 files, 0.66 s, with fixtures and a documented mocking pattern. *Blind spots: the worker is excluded from the run and the typecheck (L78), 22 of 38 API routes have no test, and `lib/path-to-protein.ts` has none despite being pure.*
 - Unchanged from June: integer-cents money, private S3 with short-lived presigned URLs, strong random tokens, no raw SQL, strict TypeScript, clean secret hygiene, good security headers.
 
 ---
 
 ## Remediation roadmap
 
+**Phase 0 — Make commerce work at all (do first; C61 gates the rest)**
+- [ ] C61 — set `STRIPE_WEBHOOK_SECRET`, `SHIPSTATION_API_KEY` (web) and `TWIST_AUTH_TOKEN` / `TWIST_END_USER_TOKEN` (worker) in the Render dashboard; then place a live test order and confirm it reaches PAID with a real shipping line
+- [ ] C62 — constrain the checkout state field; normalise or reject unrecognised US states server-side; re-test tax on both paths
+- [ ] H63 — rate-limit `/api/checkout` per IP and per billing address; decide whether anonymous Net-30 invoicing stands, and if so cap it by value
+- [ ] H64 — one `lib/mailer.ts` that escapes at the boundary and checks Resend's returned `{ error }`; closes the injection and the silent-failure gap together
+- [ ] H65 — add a payment-status column distinct from fulfilment status, or widen the `invoice.*` handlers to every post-INVOICED state
+- [ ] H67 — stop trusting the leftmost `X-Forwarded-For` hop before relying on any per-IP limit
+- [ ] H66 — prune or cap `DailyTraffic` and `UserAgent`; normalise rows so one bad value cannot drop a batch
+
 **Phase A — Finish production safety (blockers)**
 - [ ] C4 — (recipe corrected per Astra A6) `pg_dump` and prove a restore; inspect the live schema and `_prisma_migrations`; generate the **baseline** as a diff **from an empty database to the verified production schema** (`prisma migrate diff --from-empty --to-url $PROD --script` → `migrations/<ts>_baseline/migration.sql`), reconcile or discard the three January files, `prisma migrate resolve --applied <baseline>`; any remaining difference between production and `schema.prisma` becomes a separate, reviewed migration; prove empty-DB replay and upgrade of a restored copy; only then `preDeployCommand` → `npx prisma migrate deploy`. Use backward-compatible schema changes across overlapping releases — a failed deploy does not roll the schema back.
 - [ ] H37 — rate limiting + uniform `check-email`
 - [ ] H39 — declare all env vars in `render.yaml`; add fail-fast `lib/env.ts` (closes L27)
-- [ ] H38 — optimizer in a `worker_threads` Worker with a deadline
+- [ ] ~~H38 — optimizer in a `worker_threads` Worker with a deadline~~ Superseded by **H69**: add `AbortSignal.timeout()` to the eight `fetch` calls in `lib/twist.ts` and a `Promise.race` around `scoreTwist`. The optimizer itself is already bounded.
+- [ ] H68 — give the worker a claim token; make the result and failure writes conditional on it
 - [x] H58 — close the database's `0.0.0.0/0` inbound rule (Postgres-specific rule, not the workspace one); services already use the internal hostname — done 2026-12-01, declared as `ipAllowList` in `render.yaml`; verify with a StartupMessage probe, never `nc`
 - [ ] ~~`src/proxy.ts` matcher on `/admin`, `/api/admin`, `/api/twist`~~ Demoted (Astra): authorization stays next to data access via the guard helpers; a blanket admin matcher would break the deliberately public file routes under `/api/admin/files`. Revisit only after those move to a public path.
 
@@ -226,23 +449,30 @@ Astra also confirmed, and this audit adopts: keep authorization beside data acce
 - [ ] H15 — upload size limits and magic-byte checks; thumbnails to S3
 - [ ] M40 — JSON-array storage for exclusion patterns
 - [ ] L45 — validate cart storage
-- [ ] M17 — Stripe Tax
+- [ ] ~~M17 — Stripe Tax~~ Superseded: `sales-tax.ts` documents why Stripe Tax was deliberately not used. The live defect is **C62**.
+- [ ] M75 / M76 / M77 — void the invoice on cancel; honour the order's billing contact; stop rewriting `Order.total` after billing
 
 **Phase C — Public site honesty (before any marketing push)**
 - [ ] Codex 11 — implement or remove `/subscriptions`, `/services`, `/path-to-protein`
 - [ ] Codex 12 — wire strain add-to-cart (persistence already exists) or show "Request availability"
 - [ ] Codex 17 — ~~fixed legal revision dates~~ (done 2026-11-30: all three pages read `LEGAL_DOCUMENT_DATE` from `lib/site.ts`, set to the 1 Jan 2027 launch; `/privacy` had been computing it with `new Date()`); remove unverifiable claims; counsel review
-- [ ] M24 remainder — `error.tsx`, `not-found.tsx`, `loading.tsx`, `sitemap.ts`, `robots.ts`; Codex 14/15
+- [ ] M24 remainder — `error.tsx`, `not-found.tsx`, `loading.tsx` (`sitemap.ts` and `robots.ts` done 2026-11-24); Codex 14/15
+- [ ] M71 — correct the cookie registry's contents: real cookie name, real lifetime, and the two Auth.js cookies anonymous visitors receive
+- [ ] M72 — decide and document sequence retention before the first customer paste
 
 **Phase D — Cleanup**
 - [ ] M41 — delete or relabel `SECURITY_README.md`
 - [ ] M42 — gate debug tooling; required `env` in `lib/twist.ts`
 - [ ] M43 — `select` on list pages, pagination, `Promise.all`, `maxPatternLength`, `revalidate`
-- [ ] L44 — `lib/format.ts`, `lib/genetic-code.ts`, delete dead modules, move scripts out of the compiled tree
+- [ ] L44 / L80 — adopt `lib/money.ts` and `requireUserPage`; add `lib/genetic-code.ts` and one shared motif parser; delete the 6 zero-importer modules; move root scripts out of the compiled tree
+- [ ] L78 — typecheck and test the worker
+- [ ] L79 — collapse the four overlapping status documents to one owner each
 - [ ] L25, L26, L28, M23
 
 ---
 
 ## Notes on scope
+
+**Amended 2026-12-01.** The December pass queried no database, made no Stripe or ShipStation call, and drove no browser; claims about live production state, real Stripe event ordering and Render's `X-Forwarded-For` handling are reasoned from code and are flagged in place. One structural limitation is worth recording for whoever reviews this next: **the finder assigned to the job queue and the optimizers was terminated by Fable 5.2's safeguards on a `[bio]` classifier hit**, and the session's own turn was stopped at the same moment. H68, H69 and the H49 measurement exist only because the session switched to Opus. Treat the worker, the optimizers, `lib/path-to-protein.ts` and `lib/codon-optimization.ts` as unreviewable under that model, and a terminated finder as a coverage gap rather than a clean pass — a blocked agent fails loudly, but a model that quietly avoids a biology-adjacent file returns a report that looks complete.
 
 This audit covers `company-site/` and the repo-root deploy configuration. It does not cover the scientific correctness of the optimizers beyond the input/validation seam (one offline-only discrepancy was noted in passing: `repeat-breaker.ts:528` counts never-active pairs as "fixed"). The public-site content findings are carried from the Codex review rather than re-derived. Severities assume the site is moving toward taking real payments.
