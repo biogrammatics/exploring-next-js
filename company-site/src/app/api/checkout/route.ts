@@ -10,6 +10,7 @@ import { californiaTaxRate, issueInvoiceForOrder } from "@/lib/invoicing";
 import { salesTaxCents } from "@/lib/sales-tax";
 import { notifyInvoiceRequested } from "@/lib/invoice-notification";
 import { sendOrderConfirmation } from "@/lib/order-notification";
+import { absoluteUrl } from "@/lib/site";
 
 const MAX_QUANTITY_PER_ITEM = 1000;
 
@@ -471,8 +472,17 @@ export async function POST(request: NextRequest) {
       payment_method_types: ["card"],
       line_items: lineItems,
       mode: "payment",
-      success_url: `${process.env.NEXT_PUBLIC_BASE_URL}/checkout/success?session_id={CHECKOUT_SESSION_ID}`,
-      cancel_url: `${process.env.NEXT_PUBLIC_BASE_URL}/checkout/cancelled`,
+      // Built from siteUrl(), not NEXT_PUBLIC_BASE_URL. Next inlines every
+      // NEXT_PUBLIC_ value at BUILD time — in server code as well as client —
+      // so this handler used to compile down to a string literal with no
+      // process.env lookup left to re-read. Changing the variable and
+      // restarting moved nothing; only a rebuild did. That made the launch
+      // origin a four-variable flip where three took effect on restart and the
+      // fourth silently did not, on the one path least likely to be noticed.
+      // `siteUrl()` reads process.env per request, so this now follows
+      // SITE_URL like canonical tags, Open Graph and the sitemap. Closes H10.
+      success_url: absoluteUrl("/checkout/success?session_id={CHECKOUT_SESSION_ID}"),
+      cancel_url: absoluteUrl("/checkout/cancelled"),
       customer_email: customerEmail,
       metadata: {
         orderId: order.id,

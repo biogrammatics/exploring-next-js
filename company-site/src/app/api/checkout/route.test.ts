@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 // ── Mock all external dependencies so the route's pricing/persistence logic
 //    can be exercised without a database, Stripe, auth, or the network. ───────
@@ -82,6 +82,8 @@ function lastOrderData(): OrderData {
 
 type StripeArgs = {
   customer_email: string;
+  success_url: string;
+  cancel_url: string;
   line_items: Array<{
     price_data: { unit_amount: number; product_data: { name: string } };
   }>;
@@ -575,5 +577,75 @@ describe("checkout: sales tax on the card path", () => {
     await POST(makeRequest({ shipping, items: [item], shippingRate: groundRate }));
     const d = lastOrderData();
     expect(d.total).toBe(d.subtotal + d.shippingCost + (d.taxAmount ?? 0));
+  });
+});
+
+describe("checkout: Stripe return URLs follow SITE_URL", () => {
+  /**
+   * These pin the shape of both URLs and the H10 regression (no literal
+   * "undefined" origin).
+   *
+   * What they do NOT prove is the reason the code changed. Checkout used to
+   * build these from NEXT_PUBLIC_BASE_URL, which Next inlines at build time
+   * even in server code, so in production the origin was frozen into the
+   * compiled handler and no restart could move it. Vitest does no such
+   * inlining — it reads process.env at call time either way — so the
+   * "picks up a changed origin" case below would have passed against the old
+   * code too. The evidence for the actual bug is in the build output, not
+   * here: grep .next/server after `npm run build` and the handler contains
+   *
+   *   success_url:"<origin>/checkout/success?session_id=..."
+   *
+   * as a literal. A test cannot reach that; only a build can. Noted so nobody
+   * reads a green suite as proof the inlining problem is gone.
+   */
+  const item = { productId: "vec_1", productType: "vector", quantity: 1 };
+  const body = { shipping, items: [item], shippingRate: groundRate };
+  const original = process.env.SITE_URL;
+
+  afterEach(() => {
+    if (original === undefined) delete process.env.SITE_URL;
+    else process.env.SITE_URL = original;
+  });
+
+  it("sends Stripe back to the configured origin", async () => {
+    process.env.SITE_URL = "https://www.biogrammatics.com";
+    await POST(makeRequest(body));
+    const args = lastStripeArgs();
+    expect(args.success_url).toBe(
+      "https://www.biogrammatics.com/checkout/success?session_id={CHECKOUT_SESSION_ID}"
+    );
+    expect(args.cancel_url).toBe("https://www.biogrammatics.com/checkout/cancelled");
+  });
+
+  it("picks up a changed origin without a rebuild", async () => {
+    process.env.SITE_URL = "https://beta.biogrammatics.com";
+    await POST(makeRequest(body));
+    expect(lastStripeArgs().cancel_url).toBe(
+      "https://beta.biogrammatics.com/checkout/cancelled"
+    );
+
+    process.env.SITE_URL = "https://www.biogrammatics.com";
+    await POST(makeRequest(body));
+    expect(lastStripeArgs().cancel_url).toBe(
+      "https://www.biogrammatics.com/checkout/cancelled"
+    );
+  });
+
+  it("keeps the Stripe session_id placeholder intact", async () => {
+    process.env.SITE_URL = "https://www.biogrammatics.com";
+    await POST(makeRequest(body));
+    // Stripe substitutes this server-side; encoding the braces would break it.
+    expect(lastStripeArgs().success_url).toContain("{CHECKOUT_SESSION_ID}");
+  });
+
+  it("never emits the literal 'undefined' as an origin", async () => {
+    delete process.env.SITE_URL;
+    await POST(makeRequest(body));
+    const args = lastStripeArgs();
+    // The original H10 bug: an unset variable produced
+    // "undefined/checkout/success?...", which Stripe rejects outright.
+    expect(args.success_url).not.toContain("undefined");
+    expect(args.success_url.startsWith("https://")).toBe(true);
   });
 });

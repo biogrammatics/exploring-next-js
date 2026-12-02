@@ -21,7 +21,7 @@ Two remediation rounds have landed since June. In July (`e9c1543`, `877515b`, `8
 0. **C47 — framework and runtime currency.** Resolved 2026-09-13: Next.js moved from 16.1.6 to 16.3.5 (July release: Server Action CPU DoS CVE-2026-64641 and Server Function endpoint disclosure CVE-2026-64643; August release: AVIF image-optimizer RCE GHSA-2xp9-vwfh-vxw4), and both Render services moved from end-of-life Node 20 to Node 24. Keep this current; see the Astra section for the recurring rule.
 1. **C4 — migrations.** Production schema is still synced by `prisma db push`, now from the web service's pre-deploy command (Render build containers cannot reach the database's internal hostname). `--accept-data-loss` is gone, so a destructive change fails the new instance and the previous release keeps serving, but the migrations directory is frozen at January and `prisma migrate deploy` has not been adopted. Needs production database access to baseline.
 2. **H9 / H37 — no rate limiting** on magic-link, check-email, team invite, change-email or codon submission. Input is now validated and bounded, but unlimited outbound mail and user enumeration remain.
-3. **H10 / H39 — environment provisioning.** `render.yaml` still does not declare `NEXT_PUBLIC_BASE_URL` (checkout `success_url` becomes `undefined/...`), `AWS_*`, `SHIPSTATION_API_KEY`, or the `TWIST_*` tokens the worker needs. If these are set by hand in the Render dashboard the site works; the file does not reproduce that. Amended 2026-11-30: a full inventory found `SITE_INDEXABLE` and `SITE_URL` undeclared as well, which made going public a dashboard toggle invisible to the repo; both are now on the `launch-plans` branch alongside a corrected `NEXTAUTH_URL`.
+3. **H39 — environment provisioning** (H10 closed 2026-12-01). `render.yaml` now declares the environment the web service reads. Amended 2026-11-30: a full inventory found `SITE_INDEXABLE` and `SITE_URL` undeclared, which made going public a dashboard toggle invisible to the repo; both flip on the `launch-plans` branch alongside a corrected `NEXTAUTH_URL`. Amended 2026-12-01: `NEXT_PUBLIC_BASE_URL` was deleted rather than declared — Next inlines `NEXT_PUBLIC_` values at build time in server code as well as client, so it could not have been flipped at launch without a rebuild; checkout now uses `absoluteUrl()`. Still open: a fail-fast `lib/env.ts` (L27), and `sync: false` entries have no value during the first build after a sync.
 4. **Public-site honesty (Codex 11, 12, 17).** Navigation links to `/subscriptions`, `/services` and `/path-to-protein` 404; the strain "Add to Cart" is an inert placeholder; privacy and cookie pages stamp today's date as "Last updated" and describe practices the code does not implement.
 5. **H38 — the worker has no per-job wall-clock deadline.** The optimizer is synchronous CPU work; the new length and pattern caps bound it, but a single pathological job still blocks the queue until it finishes.
 
@@ -57,7 +57,7 @@ Editing `render.yaml` for C4 triggered the first Blueprint sync since February a
 | H7 | Any user can download non-public vector files | ✅ Fixed | `8fe8fe2`; `4ffb044` added the `isPublic` half of the predicate |
 | H8 | Any user can list lot QC files | ✅ Fixed | `8fe8fe2`, tests in `cbb80a6` |
 | H9 | No rate limiting; user enumeration | ❌ Open | See H37 |
-| H10 | `NEXT_PUBLIC_BASE_URL` missing from `render.yaml` | ❌ Open | Still absent; see H39 |
+| H10 | `NEXT_PUBLIC_BASE_URL` missing from `render.yaml` | ✅ Fixed | Variable deleted, not declared: checkout now builds Stripe's return URLs from `absoluteUrl()` |
 | H11 | SUPER_ADMIN locked out of order/user detail | ✅ Fixed | `e0736d3` / `4ffb044` via `requireAdmin()` |
 | H12 | Order status unvalidated, no transitions | ✅ Fixed | `4ffb044` — Zod enum + `ADMIN_ORDER_TRANSITIONS`; form checks `response.ok` |
 | H13 | Webhook ↔ createUser race | ✅ Fixed | `877515b` upsert-in-transaction; `78b289e` made both sides agree on email case |
@@ -113,7 +113,19 @@ Amended 2026-11-30, after an inventory of every `process.env` read in `src/`, `w
 - **`NEXT_PUBLIC_GA_MEASUREMENT_ID`** is undeclared and deliberately unset: setting it is what makes the analytics consent category `configured()` and causes the banner to appear at all (see `lib/consent.ts`). It is a decision, not an omission, and belongs in the file as a commented-out entry so that is legible.
 - **`NEXT_PUBLIC_CONSENT_PREVIEW`** must never be set on a Render service. It forces the banner without a real property, for local work only.
 
-One distinction the blanket `sync: false` fix misses: `NEXT_PUBLIC_*` values are inlined into the client bundle at build time, so changing one needs a rebuild, not a restart, and a `sync: false` entry has no value during the first build after a sync. The `SITE_*` pair is the opposite — `lib/site.ts` reads `process.env` lazily on purpose, so those take effect on restart. A fail-fast `lib/env.ts` has to respect both.
+One distinction the blanket `sync: false` fix misses: `NEXT_PUBLIC_*` values are inlined at build time, so changing one needs a rebuild, not a restart, and a `sync: false` entry has no value during the first build after a sync. The `SITE_*` pair is the opposite — `lib/site.ts` reads `process.env` lazily on purpose, so those take effect on restart. A fail-fast `lib/env.ts` has to respect both.
+
+Amended 2026-12-01, correcting the paragraph above. It said "inlined into the client bundle", which reads as a limit on the blast radius and is wrong: the inlining reaches **server** code too. `api/checkout/route.ts` is a server route handler, and after `npm run build` its compiled chunk in `.next/server` contains
+
+```
+success_url:"<origin>/checkout/success?session_id={CHECKOUT_SESSION_ID}"
+```
+
+as a string literal, with no `process.env` lookup left to re-read. So `NEXT_PUBLIC_BASE_URL` could not be flipped at launch at all — the Blueprint sync would move the variable, restart the service, and Stripe would go on returning customers to the beta host, on the checkout path, which is the one place least likely to be noticed from a smoke test of the home page.
+
+Fixed by deleting the variable rather than declaring it (closes H10): checkout builds both URLs from `absoluteUrl()`, so the origin is read per request from `SITE_URL` like canonical tags, Open Graph, robots and the sitemap. The launch flip is now `SITE_URL`, `SITE_INDEXABLE` and `NEXTAUTH_URL` (web + worker), all effective on restart, none needing a rebuild. `.env.example` gained `SITE_URL`, since an unset value falls back to the beta hostname and would otherwise send a *local* checkout to the live beta host.
+
+The general lesson, which is the same one C47–M56 taught: the local code path read `process.env` correctly the whole time. Only the build output showed the bug. Tests cannot see it either — Vitest does no inlining, so the route's tests pass against both versions.
 
 **Fix:** declare each as `sync: false` in `render.yaml`; add a fail-fast `lib/env.ts` (also closes L27).
 

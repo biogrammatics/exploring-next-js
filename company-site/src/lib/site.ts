@@ -12,12 +12,22 @@
  * private, which is the recoverable mistake. Forgetting it the other way
  * round puts duplicate content in Google's index and takes weeks to undo.
  *
- * To launch: set SITE_INDEXABLE=true and SITE_URL=https://www.biogrammatics.com
- * in the Render dashboard. Nothing in the code needs to change.
+ * To launch: merge the `launch-plans` branch, which sets SITE_INDEXABLE=true
+ * and SITE_URL=https://www.biogrammatics.com in `render.yaml` alongside
+ * NEXTAUTH_URL. Not in the dashboard — Render owns these values once the
+ * blueprint declares them, so a dashboard edit is reverted by the next sync
+ * (AUDIT H39). Nothing in the code needs to change.
  *
  * Read `process.env` lazily (inside the functions) rather than at module
  * scope so that flipping a variable takes effect on restart without a
  * rebuild, and so tests can exercise both states.
+ *
+ * That laziness is the whole reason `absoluteUrl` exists rather than callers
+ * reading an origin variable directly. Checkout used to build Stripe's return
+ * URLs from NEXT_PUBLIC_BASE_URL, and Next inlines NEXT_PUBLIC_ values at
+ * build time even in server code — so that origin was frozen into the
+ * compiled handler and no restart could move it. Anything needing an absolute
+ * URL goes through here.
  */
 
 const DEFAULT_SITE_URL = "https://beta.biogrammatics.com";

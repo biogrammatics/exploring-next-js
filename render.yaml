@@ -107,25 +107,28 @@ services:
         sync: false
 
       # ── Site identity ─────────────────────────────────────────────────
-      # NEXT_PUBLIC_BASE_URL was never declared, so Stripe's success_url was
-      # the string "undefined/checkout/success?..." — rejected as an invalid
-      # URL, which fails card checkout outright. NEXT_PUBLIC_ values are
-      # inlined at BUILD time, so this has to be present for the build, not
-      # just at runtime.
+      # Two variables, one origin. There used to be three: NEXT_PUBLIC_BASE_URL
+      # held the same hostname for Stripe's return URLs and was removed when
+      # checkout moved to siteUrl() (H10). It had to go rather than simply be
+      # declared, because NEXT_PUBLIC_ values are inlined by Next at BUILD
+      # time — in server code as well as client — so the compiled route handler
+      # carried the origin as a string literal and an env change could not
+      # reach it. Restarting the service moved the other two and left that one
+      # on the old host, on the checkout path, where it is least visible.
       #
-      # NOTE: this is the third variable holding the same origin, alongside
-      # NEXTAUTH_URL and SITE_URL. All three must be flipped together at
-      # launch; miss one and the failure is silent and different in each case
-      # (sign-in links to the old host, Stripe returning to the old host, or
-      # robots/sitemap advertising the old host). Worth collapsing to one.
-      - key: NEXT_PUBLIC_BASE_URL
-        value: https://beta.biogrammatics.com
-      # Canonical origin and indexing switch, read by app/robots.ts,
-      # app/sitemap.ts and the root layout's metadata. Indexing is off here
-      # deliberately: until the beta replaces the Wix site it is a staging
-      # copy, and an indexed staging copy competes with production for the
-      # queries production needs to win. Only the exact string "true" enables
-      # it, so this explicit "false" and an unset variable behave identically.
+      # Everything that needs an absolute URL now reads SITE_URL at request
+      # time through siteUrl()/absoluteUrl(): canonical tags, Open Graph, the
+      # sitemap, robots.txt and Stripe's success and cancel URLs. One variable
+      # to flip, and it takes effect on restart.
+      #
+      # NEXTAUTH_URL above is the one remaining duplicate of this origin; it
+      # belongs to NextAuth and is read per email, so it also needs no rebuild.
+      #
+      # Indexing is off here deliberately: until the beta replaces the Wix site
+      # it is a staging copy, and an indexed staging copy competes with
+      # production for the queries production needs to win. Only the exact
+      # string "true" enables it, so this explicit "false" and an unset
+      # variable behave identically.
       - key: SITE_URL
         value: https://beta.biogrammatics.com
       - key: SITE_INDEXABLE
