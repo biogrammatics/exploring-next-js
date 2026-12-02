@@ -21,7 +21,7 @@ export async function GET(request: NextRequest) {
   const email = params.get("email") || undefined;
 
   try {
-    return NextResponse.json(await getUserResource(path, query, env, email));
+    return NextResponse.json(await getUserResource(path, env, query, email));
   } catch (error) {
     return NextResponse.json(
       {

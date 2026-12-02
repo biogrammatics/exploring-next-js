@@ -32,7 +32,26 @@ import {
 import {
   createClonedConstruct,
   describeConstruct,
+  type TwistEnv,
 } from "../src/lib/twist";
+
+/**
+ * Which Twist account production scoring runs against.
+ *
+ * Stated here rather than inherited: until 2026-12-01 every exported function
+ * in lib/twist.ts defaulted to "staging", so the worker scored real customer
+ * jobs against the sandbox because nothing said otherwise (AUDIT M42). That
+ * is still the behaviour — this constant preserves it — but it is now a
+ * visible, reviewable line rather than a default parameter written for the
+ * admin debug pages.
+ *
+ * To move production scoring to the real account: change this to
+ * "production" AND set TWIST_PROD_AUTH_TOKEN and TWIST_PROD_END_USER_TOKEN on
+ * the worker service, which are declared in render.yaml but currently unset.
+ * getHeaders() throws if they are missing, so a half-done switch fails loudly
+ * on the first job rather than scoring against the wrong account.
+ */
+const TWIST_ENV: TwistEnv = "staging";
 
 // pTwist PIC9 vector — hardcoded for Twist scoring
 const TWIST_VECTOR_MES_UID = "VEC_62fbf2c33348020007daf7e2"; // pJAN
@@ -377,12 +396,15 @@ async function scoreTwist(
     );
 
     // Create a cloned gene construct into pTwist PIC9 vector
-    const createResult = await createClonedConstruct({
-      sequences: [sequenceWithStop],
-      name: constructName,
-      vector_mes_uid: TWIST_VECTOR_MES_UID,
-      insertion_point_mes_uid: TWIST_INSERTION_POINT_MES_UID,
-    });
+    const createResult = await createClonedConstruct(
+      {
+        sequences: [sequenceWithStop],
+        name: constructName,
+        vector_mes_uid: TWIST_VECTOR_MES_UID,
+        insertion_point_mes_uid: TWIST_INSERTION_POINT_MES_UID,
+      },
+      TWIST_ENV
+    );
 
     if (createResult.status < 200 || createResult.status >= 300) {
       console.log(
@@ -411,7 +433,10 @@ async function scoreTwist(
     let scoredData = null;
 
     for (let attempt = 1; attempt <= MAX_POLL_ATTEMPTS; attempt++) {
-      const describeResult = await describeConstruct(String(constructId));
+      const describeResult = await describeConstruct(
+        String(constructId),
+        TWIST_ENV
+      );
 
       if (describeResult.status < 200 || describeResult.status >= 300) {
         console.log(

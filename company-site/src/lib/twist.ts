@@ -59,7 +59,16 @@ const TWIST_API_EMAIL =
  */
 export type TwistEnv = "staging" | "production";
 
-export function envConfig(env: TwistEnv = "staging") {
+/**
+ * Which Twist account a call goes to.
+ *
+ * `env` is deliberately REQUIRED on every exported function here. It used to
+ * default to "staging", so the production worker scored every customer job
+ * against the staging account by inheriting a default written for the admin
+ * debug pages — a production behaviour that no call site stated and no diff
+ * would reveal (AUDIT M42, C61). Callers must now name the account.
+ */
+export function envConfig(env: TwistEnv) {
   if (env === "production") {
     return {
       baseUrl:
@@ -79,7 +88,7 @@ export function envConfig(env: TwistEnv = "staging") {
   };
 }
 
-function getHeaders(env: TwistEnv = "staging"): Record<string, string> {
+function getHeaders(env: TwistEnv): Record<string, string> {
   const { authToken, endUserToken } = envConfig(env);
 
   if (!authToken || !endUserToken) {
@@ -107,7 +116,7 @@ function getHeaders(env: TwistEnv = "staging"): Record<string, string> {
  */
 function userPath(
   path: string,
-  env: TwistEnv = "staging",
+  env: TwistEnv,
   emailOverride?: string
 ): string {
   const { baseUrl, email } = envConfig(env);
@@ -124,8 +133,8 @@ async function parseResponse(res: Response) {
 }
 
 /** Step 0: Test connectivity — GET user profile */
-export async function testConnection() {
-  const res = await fetch(userPath("/"), { headers: getHeaders() });
+export async function testConnection(env: TwistEnv) {
+  const res = await fetch(userPath("/", env), { headers: getHeaders(env) });
   const parsed = await parseResponse(res);
   return {
     ...parsed,
@@ -153,7 +162,7 @@ export async function testConnection() {
  * Run from Render -- Twist whitelists Render's IPs, not a local machine.
  */
 export async function probeOrderEndpoints(
-  env: TwistEnv = "staging",
+  env: TwistEnv,
   emailOverride?: string
 ) {
   const candidates = [
@@ -215,8 +224,8 @@ export async function probeOrderEndpoints(
  */
 export async function getUserResource(
   resourcePath: string,
+  env: TwistEnv,
   query?: string,
-  env: TwistEnv = "staging",
   emailOverride?: string
 ) {
   const clean = resourcePath.replace(/^\/+/, "");
@@ -239,21 +248,26 @@ export async function getUserResource(
 }
 
 /** Step 1: Get available vectors and insertion points */
-export async function getVectors() {
-  const res = await fetch(userPath("/vectors/"), { headers: getHeaders() });
+export async function getVectors(env: TwistEnv) {
+  const res = await fetch(userPath("/vectors/", env), {
+    headers: getHeaders(env),
+  });
   return parseResponse(res);
 }
 
 /** Step 2a: Create a cloned gene construct (into a vector) */
-export async function createClonedConstruct(body: {
-  sequences: string[];
-  name: string;
-  insertion_point_mes_uid: string;
-  vector_mes_uid: string;
-}) {
-  const res = await fetch(userPath("/constructs/"), {
+export async function createClonedConstruct(
+  body: {
+    sequences: string[];
+    name: string;
+    insertion_point_mes_uid: string;
+    vector_mes_uid: string;
+  },
+  env: TwistEnv
+) {
+  const res = await fetch(userPath("/constructs/", env), {
     method: "POST",
-    headers: getHeaders(),
+    headers: getHeaders(env),
     body: JSON.stringify({
       type: "CLONED_GENE",
       adapters_on: true,
@@ -264,13 +278,16 @@ export async function createClonedConstruct(body: {
 }
 
 /** Step 2b: Create a fragment construct (no vector) */
-export async function createFragmentConstruct(body: {
-  sequences: string[];
-  name: string;
-}) {
-  const res = await fetch(userPath("/constructs/"), {
+export async function createFragmentConstruct(
+  body: {
+    sequences: string[];
+    name: string;
+  },
+  env: TwistEnv
+) {
+  const res = await fetch(userPath("/constructs/", env), {
     method: "POST",
-    headers: getHeaders(),
+    headers: getHeaders(env),
     body: JSON.stringify({
       type: "NON_CLONED_GENE",
       adapters_on: true,
@@ -281,41 +298,50 @@ export async function createFragmentConstruct(body: {
 }
 
 /** Step 2: Create a construct — dispatches to cloned or fragment */
-export async function createConstruct(body: {
-  sequences: string[];
-  name: string;
-  type?: string;
-  insertion_point_mes_uid?: string;
-  vector_mes_uid?: string;
-}) {
+export async function createConstruct(
+  body: {
+    sequences: string[];
+    name: string;
+    type?: string;
+    insertion_point_mes_uid?: string;
+    vector_mes_uid?: string;
+  },
+  env: TwistEnv
+) {
   if (body.type === "NON_CLONED_GENE") {
-    return createFragmentConstruct({
+    return createFragmentConstruct(
+      { sequences: body.sequences, name: body.name },
+      env
+    );
+  }
+  return createClonedConstruct(
+    {
       sequences: body.sequences,
       name: body.name,
-    });
-  }
-  return createClonedConstruct({
-    sequences: body.sequences,
-    name: body.name,
-    insertion_point_mes_uid: body.insertion_point_mes_uid || "",
-    vector_mes_uid: body.vector_mes_uid || "",
-  });
+      insertion_point_mes_uid: body.insertion_point_mes_uid || "",
+      vector_mes_uid: body.vector_mes_uid || "",
+    },
+    env
+  );
 }
 
 /** Step 3: Score/describe a construct by ID (triggers scoring) */
-export async function describeConstruct(constructId: string) {
+export async function describeConstruct(constructId: string, env: TwistEnv) {
   const res = await fetch(
-    userPath(`/constructs/describe/?id__in=${encodeURIComponent(constructId)}`),
-    { headers: getHeaders() }
+    userPath(
+      `/constructs/describe/?id__in=${encodeURIComponent(constructId)}`,
+      env
+    ),
+    { headers: getHeaders(env) }
   );
   return parseResponse(res);
 }
 
 /** Step 4: Get a construct by ID (to read updated score after describe) */
-export async function getConstruct(constructId: string) {
+export async function getConstruct(constructId: string, env: TwistEnv) {
   const res = await fetch(
-    userPath(`/constructs/?id__in=${encodeURIComponent(constructId)}`),
-    { headers: getHeaders() }
+    userPath(`/constructs/?id__in=${encodeURIComponent(constructId)}`, env),
+    { headers: getHeaders(env) }
   );
   return parseResponse(res);
 }

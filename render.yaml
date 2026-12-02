@@ -208,3 +208,22 @@ services:
         sync: false
       - key: EMAIL_FROM
         value: BioGrammatics <noreply@links.biogrammatics.com>
+
+      # ── Twist ─────────────────────────────────────────────────────────
+      # The worker is the only thing that calls scoreTwist, and these were set
+      # in the dashboard on 2026-12-01 without ever being declared here — so
+      # the Blueprint had no slot for them and the repo could not reproduce a
+      # working worker. getHeaders() throws without the two tokens, which is
+      # why every job recorded twistScore: null beforehand (AUDIT C61).
+      #
+      # Staging credentials. The worker names its account explicitly in
+      # TWIST_ENV (worker/codon-worker.ts); moving it to "production" also
+      # needs TWIST_PROD_AUTH_TOKEN and TWIST_PROD_END_USER_TOKEN here.
+      - key: TWIST_API_BASE_URL
+        sync: false
+      - key: TWIST_API_EMAIL
+        sync: false
+      - key: TWIST_AUTH_TOKEN
+        sync: false
+      - key: TWIST_END_USER_TOKEN
+        sync: false

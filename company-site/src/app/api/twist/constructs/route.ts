@@ -1,7 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAdmin } from "@/lib/auth-guards";
-import { createConstruct } from "@/lib/twist";
+import { createConstruct, type TwistEnv } from "@/lib/twist";
 import { createConstructSchema, formatZodError } from "@/lib/validations";
+
+/** Debug routes default to staging; `?env=production` opts in explicitly. */
+function envFromQuery(request: NextRequest): TwistEnv {
+  return request.nextUrl.searchParams.get("env") === "production"
+    ? "production"
+    : "staging";
+}
 
 export async function POST(request: NextRequest) {
   const guard = await requireAdmin();
@@ -15,7 +22,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json(formatZodError(parsed.error), { status: 400 });
     }
 
-    const result = await createConstruct(parsed.data);
+    const result = await createConstruct(parsed.data, envFromQuery(request));
     return NextResponse.json(result);
   } catch (error) {
     console.error("Twist construct creation error:", error);
