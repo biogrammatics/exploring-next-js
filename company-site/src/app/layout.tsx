@@ -6,9 +6,11 @@ import { UserMenu } from "@/app/components/auth/user-menu";
 import { CartProvider } from "@/app/components/cart/cart-context";
 import { CartIcon } from "@/app/components/cart/cart-icon";
 import { BackgroundVideo } from "@/app/components/background-video";
+import { MobileNav } from "@/app/components/mobile-nav";
 import { Analytics } from "@/app/components/consent/analytics";
 import { ConsentBanner } from "@/app/components/consent/consent-banner";
 import { ConsentProvider } from "@/app/components/consent/consent-context";
+import { NAV_LINKS } from "@/lib/nav";
 import { isIndexable, SITE_NAME, siteUrl } from "@/lib/site";
 import { TrafficBeacon } from "@/app/components/traffic-beacon";
 import "./globals.css";
@@ -75,24 +77,16 @@ export default function RootLayout({
           <AuthSessionProvider>
             <CartProvider>
               <header className="glass-nav sticky top-0 z-50">
-                <nav className="container mx-auto px-4 py-4 flex items-center justify-between">
+                <nav className="container mx-auto flex items-center justify-between gap-3 px-4 py-4">
                   <div className="flex items-center gap-6">
                     <Link href="/" className="text-xl font-bold text-gray-800">
                       BioGrammatics
                     </Link>
-                    <Link
-                      href="/vectors"
-                      className="text-sm font-medium text-gray-700 hover:text-gray-900"
-                    >
-                      Vectors
-                    </Link>
-                    <Link
-                      href="/strains"
-                      className="text-sm font-medium text-gray-700 hover:text-gray-900"
-                    >
-                      Strains
-                    </Link>
                     {/*
+                      The section links and the account block are the phone
+                      menu's contents below md; see components/mobile-nav.tsx
+                      for why the row could not simply stay as it was.
+
                       "Subscriptions" linked to /subscriptions, which does not
                       exist and 404'd. The Subscription model is real but has no
                       public UI at all, so there is nothing to link to yet.
@@ -103,16 +97,29 @@ export default function RootLayout({
                       point; now that the CRO services page exists it points
                       there, which is what the nav label has always promised.
                     */}
-                    <Link
-                      href="/pichia-protein-expression-services"
-                      className="text-sm font-medium text-gray-700 hover:text-gray-900"
-                    >
-                      Services
-                    </Link>
+                    <div className="hidden items-center gap-6 lg:flex">
+                      {NAV_LINKS.map((link) => (
+                        <Link
+                          key={link.href}
+                          href={link.href}
+                          className="text-sm font-medium text-gray-700 hover:text-gray-900"
+                        >
+                          {link.label}
+                        </Link>
+                      ))}
+                    </div>
                   </div>
                   <div className="flex items-center gap-4">
                     <CartIcon />
-                    <UserMenu />
+                    <div className="hidden lg:block">
+                      <UserMenu />
+                    </div>
+                    {/*
+                      Rendered on the server here and handed to the client
+                      component as a slot: it reads the session and carries the
+                      sign-out Server Action.
+                    */}
+                    <MobileNav account={<UserMenu variant="stacked" />} />
                   </div>
                 </nav>
               </header>
