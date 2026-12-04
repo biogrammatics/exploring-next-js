@@ -3,11 +3,16 @@ import {
   getQuotedRates,
   type ShippingDestination,
 } from "@/lib/shipstation";
+import { BODY_LIMITS, readJsonBody } from "@/lib/request-body";
 
 export async function POST(request: NextRequest) {
   try {
-    const body = await request.json();
-    const { postalCode, country, state, city } = body as ShippingDestination;
+    const body = await readJsonBody<ShippingDestination>(
+      request,
+      BODY_LIMITS.small
+    );
+    if (body.response) return body.response;
+    const { postalCode, country, state, city } = body.value;
 
     if (!postalCode || !country) {
       return NextResponse.json(

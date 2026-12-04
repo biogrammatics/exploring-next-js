@@ -5,6 +5,7 @@ import { requireUser } from "@/lib/auth-guards";
 import { prisma } from "@/lib/db";
 import { normalizeEmail } from "@/lib/identity";
 import { rateLimitResponse, RATE_LIMITS } from "@/lib/rate-limit";
+import { BODY_LIMITS, readJsonBody } from "@/lib/request-body";
 import crypto from "crypto";
 
 
@@ -71,7 +72,12 @@ export async function POST(request: NextRequest) {
     if (guard.response) return guard.response;
     const { session } = guard;
 
-    const { email } = await request.json();
+    const body = await readJsonBody<{ email?: unknown }>(
+      request,
+      BODY_LIMITS.small
+    );
+    if (body.response) return body.response;
+    const { email } = body.value;
 
     if (!email || typeof email !== "string") {
       return NextResponse.json(

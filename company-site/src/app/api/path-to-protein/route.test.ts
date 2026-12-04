@@ -153,6 +153,21 @@ describe("POST /api/path-to-protein — contact resolution", () => {
 });
 
 describe("POST /api/path-to-protein — sequence gate", () => {
+  it("refuses an oversized body before parsing it (413)", async () => {
+    // Well inside what the sequence gate would reject on its own, but that
+    // check could only ever run after the whole payload was buffered. Proves
+    // the cap is reached on this route, not just in the helper (M73).
+    const huge = new Request("http://localhost/api/path-to-protein", {
+      method: "POST",
+      body: "x".repeat(100 * 1024),
+      headers: { "content-type": "application/json" },
+    }) as unknown as Parameters<typeof POST>[0];
+
+    const res = await POST(huge);
+    expect(res.status).toBe(413);
+    expect(prisma.serviceQuote.create).not.toHaveBeenCalled();
+  });
+
   it("rejects a sequence containing non-standard residues", async () => {
     vi.mocked(auth).mockResolvedValue(userSession as never);
     const res = await POST(

@@ -8,6 +8,7 @@ import { isStrainPurchasable, isVectorPurchasable } from "@/lib/visibility";
 import { isValidEmail, normalizeEmail } from "@/lib/identity";
 import { validateAddress } from "@/lib/address";
 import { rateLimitResponse, RATE_LIMITS } from "@/lib/rate-limit";
+import { BODY_LIMITS, readJsonBody } from "@/lib/request-body";
 import { californiaTaxRate, issueInvoiceForOrder } from "@/lib/invoicing";
 import { salesTaxCents } from "@/lib/sales-tax";
 import { notifyInvoiceRequested } from "@/lib/invoice-notification";
@@ -54,27 +55,28 @@ export async function POST(request: NextRequest) {
     if (ipLimited) return ipLimited;
 
     const session = await auth();
+    const body = await readJsonBody<{
+      items: CheckoutItem[];
+      shipping?: ShippingAddress;
+      shippingRate?: ShippingRateInfo | null;
+      /**
+       * Accepted and ignored. Account creation is no longer optional: every
+       * card order establishes one, and invoicing requires a session. Older
+       * clients still send it, so it stays in the type rather than tripping
+       * an unknown-field rejection.
+       */
+      createAccount?: boolean;
+      paymentMethod?: "card" | "invoice";
+      billingContactEmail?: string | null;
+    }>(request, BODY_LIMITS.checkout);
+    if (body.response) return body.response;
     const {
       items,
       shipping,
       shippingRate,
       paymentMethod,
       billingContactEmail,
-    } =
-      (await request.json()) as {
-        items: CheckoutItem[];
-        shipping?: ShippingAddress;
-        shippingRate?: ShippingRateInfo | null;
-        /**
-         * Accepted and ignored. Account creation is no longer optional: every
-         * card order establishes one, and invoicing requires a session. Older
-         * clients still send it, so it stays in the type rather than
-         * tripping an unknown-field rejection.
-         */
-        createAccount?: boolean;
-        paymentMethod?: "card" | "invoice";
-        billingContactEmail?: string | null;
-      };
+    } = body.value;
 
     // "card" is the default, so an older client that sends no paymentMethod
     // keeps working unchanged.

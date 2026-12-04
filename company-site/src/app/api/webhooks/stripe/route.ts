@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
+import { BODY_LIMITS, readBodyText } from "@/lib/request-body";
 import { stripe } from "@/lib/stripe";
 import { normalizeEmail } from "@/lib/identity";
 import { sendOrderConfirmation } from "@/lib/order-notification";
@@ -355,7 +356,14 @@ function isLedgerDuplicate(err: unknown): boolean {
 }
 
 export async function POST(request: NextRequest) {
-  const body = await request.text();
+  // Read as raw text, because `constructEvent` verifies the signature over the
+  // exact bytes Stripe sent. Capped first: the endpoint is public and the
+  // signature can only be checked once the whole body is in hand, so without
+  // a cap anyone who knows the URL can make us buffer whatever they like
+  // before we discover it is not from Stripe (AUDIT M73).
+  const raw = await readBodyText(request, BODY_LIMITS.webhook);
+  if (raw.response) return raw.response;
+  const body = raw.value;
   const signature = request.headers.get("stripe-signature");
 
   if (!signature) {

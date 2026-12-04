@@ -2,13 +2,19 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { normalizeEmail } from "@/lib/identity";
 import { rateLimitResponse, RATE_LIMITS } from "@/lib/rate-limit";
+import { BODY_LIMITS, readJsonBody } from "@/lib/request-body";
 
 export async function POST(request: NextRequest) {
   try {
     const limited = rateLimitResponse(RATE_LIMITS.checkEmail, request.headers);
     if (limited) return limited;
 
-    const { email } = await request.json();
+    const body = await readJsonBody<{ email?: unknown }>(
+      request,
+      BODY_LIMITS.small
+    );
+    if (body.response) return body.response;
+    const { email } = body.value;
 
     if (!email || typeof email !== "string") {
       return NextResponse.json(

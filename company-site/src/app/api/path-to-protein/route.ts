@@ -15,6 +15,7 @@ import {
   tagById,
 } from "@/lib/path-to-protein";
 import { sendQuoteNotifications } from "@/lib/quote-notification";
+import { BODY_LIMITS, readJsonBody } from "@/lib/request-body";
 
 /**
  * POST /api/path-to-protein
@@ -61,14 +62,12 @@ export async function POST(request: NextRequest) {
 
     const session = await auth();
 
-    let body: unknown;
-    try {
-      body = await request.json();
-    } catch {
-      return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
-    }
+    // Capped before anything is buffered, as in codon intake: the sequence
+    // limit below cannot run until the payload is already resident (M73).
+    const body = await readJsonBody(request, BODY_LIMITS.sequence);
+    if (body.response) return body.response;
 
-    const parsed = designSubmissionSchema.safeParse(body);
+    const parsed = designSubmissionSchema.safeParse(body.value);
     if (!parsed.success) {
       return NextResponse.json(
         { error: "Invalid submission", details: formatZodError(parsed.error) },

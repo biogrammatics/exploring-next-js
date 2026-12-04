@@ -3,6 +3,7 @@ import { sendEmail } from "@/lib/mailer";
 import { prisma } from "@/lib/db";
 import { normalizeEmail } from "@/lib/identity";
 import { rateLimitResponse, RATE_LIMITS } from "@/lib/rate-limit";
+import { BODY_LIMITS, readJsonBody } from "@/lib/request-body";
 import crypto from "crypto";
 
 
@@ -11,7 +12,12 @@ const TOKEN_EXPIRY_SECONDS = 24 * 60 * 60;
 
 export async function POST(request: NextRequest) {
   try {
-    const { email, isNewAccount } = await request.json();
+    const body = await readJsonBody<{
+      email?: unknown;
+      isNewAccount?: unknown;
+    }>(request, BODY_LIMITS.small);
+    if (body.response) return body.response;
+    const { email, isNewAccount } = body.value;
 
     if (!email || typeof email !== "string") {
       return NextResponse.json(

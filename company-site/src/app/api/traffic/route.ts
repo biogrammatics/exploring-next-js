@@ -7,6 +7,7 @@ import {
   sanitizeBeaconPath,
 } from "@/lib/request-log";
 import { recordRequest } from "@/lib/request-log-writer";
+import { BODY_LIMITS, readJsonBody } from "@/lib/request-body";
 
 /**
  * The half of the traffic log the server cannot see.
@@ -53,15 +54,15 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   const limited = rateLimitResponse(BEACON_RATE_LIMIT, request.headers);
   if (limited) return limited;
 
-  let body: unknown;
-  try {
-    body = await request.json();
-  } catch {
-    return NextResponse.json({ ok: false }, { status: 400 });
-  }
+  // The beacon carries one path and one referrer host and is public and
+  // unauthenticated, so it gets the tightest cap in the app (AUDIT M73).
+  const body = await readJsonBody<Record<string, unknown>>(
+    request,
+    BODY_LIMITS.beacon
+  );
+  if (body.response) return body.response;
 
-  const { path: rawPath, referrer: rawReferrer } =
-    (body ?? {}) as Record<string, unknown>;
+  const { path: rawPath, referrer: rawReferrer } = body.value ?? {};
 
   const path = sanitizeBeaconPath(rawPath);
   if (!path) return NextResponse.json({ ok: false }, { status: 400 });

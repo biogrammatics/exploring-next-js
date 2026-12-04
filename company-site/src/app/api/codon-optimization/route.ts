@@ -10,6 +10,7 @@ import {
   MAX_EXCLUSION_PATTERNS,
 } from "@/lib/codon-optimization";
 import { isValidEmail, normalizeEmail } from "@/lib/identity";
+import { BODY_LIMITS, readJsonBody } from "@/lib/request-body";
 
 /**
  * Raw request-body cap for the protein sequence, applied before the (O(n))
@@ -37,7 +38,17 @@ export async function POST(request: NextRequest) {
     if (limited) return limited;
 
     const session = await auth();
-    const body = await request.json();
+
+    // Capped before anything is buffered. MAX_RAW_SEQUENCE_CHARS below is the
+    // real limit on the sequence, but it could only ever be applied after the
+    // whole payload was in memory, which on a public endpoint is the wrong
+    // way round (AUDIT M73, first noted as M54).
+    const parsedBody = await readJsonBody<Record<string, unknown>>(
+      request,
+      BODY_LIMITS.sequence
+    );
+    if (parsedBody.response) return parsedBody.response;
+    const body = parsedBody.value;
 
     const {
       proteinSequence,
