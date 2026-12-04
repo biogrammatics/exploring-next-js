@@ -414,7 +414,13 @@ The nine `/account` pages also use bare `auth()`; `requireUserPage` has zero cal
 #### 🟡 M81 — `/api/shipping/rates` is public, unauthenticated and not rate limited, and every call costs a ShipStation request
 `src/app/api/shipping/rates/route.ts`. No session check and no `rateLimitResponse`, while the handler calls `getQuotedRates`, which hits ShipStation's API. CLAUDE.md's own rule is that any endpoint which sends mail, reveals account existence or enqueues CPU work limits first; spending a metered third-party quota on behalf of an anonymous caller belongs in that family. A loop against this URL burns the ShipStation allowance and, once it is exhausted, every real checkout falls back to the `SHIPPING_PENDING_QUOTE` path — so the damage shows up as orders that quietly ship unpriced rather than as an error.
 
-**Status:** ❌ Open. Found 2026-12-03 while fixing M73; the body cap is in place but the rate limit is not. One `RATE_LIMITS` entry and one call.
+**Status:** ✅ Fixed 2026-12-03. Three parts, because the limit alone would have made checkout worse.
+
+`RATE_LIMITS.shippingRates` is 60 per hour per IP — generous, since the page re-quotes on every address field and an institution can share one address behind NAT. Measured against a running server: the 60th call succeeds, the 61st is 429, another IP is unaffected.
+
+`getQuotedRates` now serves repeat destinations from a bounded 10-minute cache. It depends on nothing but the destination — ship-from, package and carrier are constants in that module — so the same place quoted twice was two identical calls on a metered allowance, and the debounced re-quote on city, state, zip and country meant one shopper spent several. The key includes the ship date, failures are not cached, and entries are copied in and out so one caller cannot edit another's quote. This is the part that actually lowers volume; the limit only bounds abuse.
+
+The checkout page now treats any non-OK response as a fallback. It did not, and the consequence was measured rather than reasoned: on a 429 the old client parsed `{error}`, matched no branch, left `ratesFallback` false, and so told the customer "No shipping rates available for this destination" — untrue — while leaving Continue disabled, because that button requires either a selected rate or an acknowledged fallback. A throttled customer was stuck on a false message. It now shows the "invoiced separately" notice and lets the order through.
 
 ### 🟢 Low
 
@@ -505,7 +511,6 @@ Also still true and unchanged from L44: the genetic code table exists in 7 copie
 - [ ] M42 — gate debug tooling; required `env` in `lib/twist.ts`
 - [ ] M43 — `select` on list pages, pagination, `Promise.all`, `maxPatternLength`, `revalidate`
 - [ ] L44 / L80 — adopt `lib/money.ts` and `requireUserPage`; add `lib/genetic-code.ts` and one shared motif parser; delete the 6 zero-importer modules; move root scripts out of the compiled tree
-- [ ] M81 — rate limit `/api/shipping/rates`
 - [ ] L78 — typecheck and test the worker
 - [ ] L79 — collapse the four overlapping status documents to one owner each
 - [ ] L25, L26, L28, M23

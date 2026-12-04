@@ -81,6 +81,62 @@ function authHeaders(): Record<string, string> {
 let carrierIdCache: { ids: string[]; at: number } | null = null;
 const CARRIER_CACHE_TTL_MS = 60 * 60 * 1000;
 
+/**
+ * Quote cache.
+ *
+ * `getQuotedRates` depends on nothing but the destination: the ship-from
+ * address, the package weight and the carrier are all constants in this file,
+ * so the same destination on the same day produces a byte-identical request
+ * to ShipStation. The checkout page re-quotes on every change to city, state,
+ * zip and country behind an 800 ms debounce, so one shopper filling in an
+ * address spent several identical calls of a metered allowance, and the next
+ * shopper in the same town spent several more (AUDIT M81).
+ *
+ * The ship date is part of the key, so a quote never survives into a day it
+ * was not priced for. Entries are bounded and evicted oldest-first: a map
+ * keyed on caller-supplied postcodes with no ceiling is the same memory
+ * exhaustion M73 closed, through a different door.
+ */
+const RATE_CACHE_TTL_MS = 10 * 60 * 1000;
+const RATE_CACHE_MAX_ENTRIES = 500;
+const rateCache = new Map<string, { rates: ShippingRate[]; at: number }>();
+
+function rateCacheKey(destination: ShippingDestination): string {
+  const part = (value: string | undefined) =>
+    (value ?? "").trim().toUpperCase();
+  return [
+    shipDate(),
+    part(destination.country),
+    part(destination.postalCode),
+    part(destination.state),
+    part(destination.city),
+    destination.residential ? "res" : "com",
+  ].join("|");
+}
+
+/** Copied in and out, so one caller cannot edit another caller's quote. */
+function copyRates(rates: ShippingRate[]): ShippingRate[] {
+  return rates.map((rate) => ({ ...rate }));
+}
+
+function rememberRates(key: string, rates: ShippingRate[]): void {
+  // Delete first so a refreshed key moves to the end of the insertion order,
+  // which is what makes "delete the first key" mean "evict the oldest".
+  rateCache.delete(key);
+  rateCache.set(key, { rates: copyRates(rates), at: Date.now() });
+  while (rateCache.size > RATE_CACHE_MAX_ENTRIES) {
+    const oldest = rateCache.keys().next();
+    if (oldest.done) break;
+    rateCache.delete(oldest.value);
+  }
+}
+
+/** Test seam. Both caches are process-local, as `rate-limit.ts` is. */
+export function resetShippingCaches(): void {
+  carrierIdCache = null;
+  rateCache.clear();
+}
+
 /** Drops the cached carrier ids. Exported for tests. */
 export function resetCarrierCache(): void {
   carrierIdCache = null;
@@ -208,8 +264,19 @@ export async function getShippingRates(
 export async function getQuotedRates(
   destination: ShippingDestination
 ): Promise<ShippingRate[]> {
+  const key = rateCacheKey(destination);
+  const hit = rateCache.get(key);
+  if (hit && Date.now() - hit.at < RATE_CACHE_TTL_MS) {
+    return copyRates(hit.rates);
+  }
+
+  // A throw propagates and nothing is cached: a failed quote must not be
+  // served to the next caller for ten minutes. The route turns the throw into
+  // the "calculated separately" fallback, as it did before.
   const allRates = await getShippingRates(destination);
-  return addHandlingFee(filterCommonRates(allRates));
+  const quoted = addHandlingFee(filterCommonRates(allRates));
+  rememberRates(key, quoted);
+  return copyRates(quoted);
 }
 
 /**

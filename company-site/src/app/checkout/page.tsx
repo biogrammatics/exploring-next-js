@@ -106,6 +106,19 @@ export default function CheckoutPage() {
         }),
       });
 
+      // A refusal — 429 from the per-IP limit, 413, anything else — is not a
+      // quote. Without this the JSON below parses to {error}, neither branch
+      // matches, and `ratesFallback` stays false: the panel claims there are
+      // no rates for the destination, and because Continue is disabled while
+      // there is neither a selected rate nor a fallback, the customer is told
+      // something untrue and given no way past it (AUDIT M81).
+      if (!response.ok) {
+        setRatesFallback(true);
+        setShippingRates([]);
+        setSelectedRate(null);
+        return;
+      }
+
       const data = await response.json();
 
       if (data.fallback) {

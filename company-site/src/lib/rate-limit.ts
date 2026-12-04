@@ -160,4 +160,14 @@ export const RATE_LIMITS = {
    * an address, but bounded per IP and per customer address (AUDIT H63).
    */
   checkout: { name: "checkout", limit: 15, windowMs: ONE_HOUR },
+  /**
+   * Every miss spends a metered ShipStation request, and the endpoint is
+   * public and unauthenticated (AUDIT M81). Generous, because the checkout
+   * page re-quotes on every change to city, state, zip and country, and a
+   * whole institution can share one address behind NAT — but bounded, since
+   * exhausting the ShipStation allowance does not show up as an error. It
+   * shows up as every later checkout falling back to SHIPPING_PENDING_QUOTE,
+   * i.e. real orders quietly shipping unpriced.
+   */
+  shippingRates: { name: "shipping-rates", limit: 60, windowMs: ONE_HOUR },
 } as const satisfies Record<string, RateLimitRule>;
