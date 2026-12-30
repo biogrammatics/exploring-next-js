@@ -401,3 +401,32 @@ export function formatProteinSequence(sequence: string, lineLength: number = 60)
   }
   return lines.join('\n');
 }
+
+/**
+ * Terminator appended to every delivered ORF.
+ *
+ * TAA is the strongest stop in Komagataella phaffii and the conventional
+ * choice for an expression cassette.
+ */
+export const STOP_CODON = "TAA";
+
+/**
+ * Append the terminator to an optimized coding sequence.
+ *
+ * This lives here, beside `validateProteinSequence`, because that function
+ * strips the customer's own trailing `*` on the explicit promise that a
+ * terminator gets added back. The promise and the thing that keeps it should
+ * not be in different files — they were, and the terminator was only ever
+ * applied to a local copy used for Twist scoring, so the sequence the customer
+ * downloaded had no stop codon and read through into vector sequence, while
+ * the "buildable" verdict had been computed on a different, 3 bp longer one.
+ *
+ * Idempotent: a sequence that already ends in a stop is returned unchanged,
+ * so this can never double-terminate.
+ */
+export function terminateOrf(dnaSequence: string): string {
+  const seq = dnaSequence.toUpperCase();
+  const STOPS = ["TAA", "TAG", "TGA"];
+  if (STOPS.includes(seq.slice(-3))) return seq;
+  return seq + STOP_CODON;
+}

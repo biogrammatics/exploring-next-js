@@ -15,12 +15,16 @@ vi.mock("@/lib/db", () => ({
     $transaction: vi.fn(async (cb: (t: typeof tx) => unknown) => cb(tx)),
   },
 }));
+vi.mock("@/lib/order-notification", () => ({
+  sendOrderConfirmation: vi.fn(),
+}));
 vi.mock("@/lib/stripe", () => ({
   stripe: { webhooks: { constructEvent: vi.fn() } },
 }));
 
 import { POST } from "./route";
 import { stripe } from "@/lib/stripe";
+import { sendOrderConfirmation } from "@/lib/order-notification";
 import { Prisma } from "@/generated/prisma/client";
 
 function makeRequest(signature: string | null = "sig_test") {
@@ -473,5 +477,78 @@ describe("stripe webhook: invoice events", () => {
     expect(tx.processedWebhookEvent.create).toHaveBeenCalledWith({
       data: expect.objectContaining({ type: "invoice.paid" }),
     });
+  });
+});
+
+describe("a paid session that matches no PENDING order (F5)", () => {
+  const paidSession = (over = {}) => ({
+    id: "evt_orphan_" + Math.abs(Math.round(1e6 * 0.37)),
+    type: "checkout.session.completed",
+    data: {
+      object: {
+        payment_status: "paid",
+        payment_intent: "pi_orphan_1",
+        metadata: { orderId: "order_cancelled" },
+        amount_total: 15469,
+        total_details: { amount_tax: 969 },
+        ...over,
+      },
+    },
+  });
+
+  beforeEach(() => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    // The PENDING -> PAID transition matches nothing: the order left PENDING
+    // while the customer was on the Stripe page.
+    vi.mocked(tx.order.updateMany).mockResolvedValue({ count: 0 } as never);
+  });
+
+  it("acknowledges the event rather than making Stripe retry forever", async () => {
+    stubEvent(paidSession());
+    expect((await POST(makeRequest())).status).toBe(200);
+  });
+
+  it("does not pass silently — a captured charge is logged", async () => {
+    stubEvent(paidSession());
+    await POST(makeRequest());
+    const logged = vi.mocked(console.error).mock.calls.flat().join(" ");
+    expect(logged).toMatch(/matched no PENDING order/);
+    expect(logged).toMatch(/pi_orphan_1/);
+  });
+
+  it("still records the payment intent, so refunds can find the order", async () => {
+    // The refund and dispute handlers match on stripePaymentIntentId. Without
+    // this the money had no record anywhere in the application.
+    stubEvent(paidSession());
+    await POST(makeRequest());
+
+    const write = vi.mocked(tx.order.updateMany).mock.calls.at(-1)![0] as {
+      where: Record<string, unknown>;
+      data: Record<string, unknown>;
+    };
+    expect(write.data.stripePaymentIntentId).toBe("pi_orphan_1");
+    expect(write.data.paidAt).toBeInstanceOf(Date);
+  });
+
+  it("guards that write so a replay overwrites nothing", async () => {
+    stubEvent(paidSession());
+    await POST(makeRequest());
+    const write = vi.mocked(tx.order.updateMany).mock.calls.at(-1)![0] as {
+      where: Record<string, unknown>;
+    };
+    expect(write.where.stripePaymentIntentId).toBeNull();
+  });
+
+  it("sends no confirmation email for an order it did not transition", async () => {
+    stubEvent(paidSession());
+    await POST(makeRequest());
+    expect(sendOrderConfirmation).not.toHaveBeenCalled();
+  });
+
+  it("records nothing extra when there is no payment intent to record", async () => {
+    stubEvent(paidSession({ payment_intent: null }));
+    await POST(makeRequest());
+    // Only the failed transition attempt, no follow-up write.
+    expect(vi.mocked(tx.order.updateMany).mock.calls).toHaveLength(1);
   });
 });

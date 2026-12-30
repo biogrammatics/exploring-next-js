@@ -34,6 +34,7 @@ import {
   type TwistEnv,
 } from "../src/lib/twist";
 import { escapeHtml, sendEmail } from "../src/lib/mailer";
+import { terminateOrf } from "../src/lib/codon-optimization";
 
 /**
  * Which Twist account production scoring runs against.
@@ -373,8 +374,12 @@ Protein Expression Experts
 
 /**
  * Score a DNA sequence on Twist Bioscience for synthesizability.
- * Appends a TAA stop codon before submitting (Twist expects complete ORFs).
- * Returns null fields if Twist API is unavailable — non-fatal.
+ *
+ * Takes the sequence ALREADY TERMINATED — the same bases that will be stored
+ * and delivered. It used to append its own TAA to a local copy, so the
+ * "buildable" verdict was computed on a sequence 3 bp longer than the one the
+ * customer received, and the delivered CDS had no terminator at all.
+ * Returns null fields if the Twist API is unavailable — non-fatal.
  */
 async function scoreTwist(
   dnaSequence: string,
@@ -386,18 +391,16 @@ async function scoreTwist(
   twistErrors: string | null;
 }> {
   try {
-    // Append TAA stop codon for Twist scoring
-    const sequenceWithStop = dnaSequence + "TAA";
     const constructName = proteinName || `opt_${jobId.slice(-8)}`;
 
     console.log(
-      `[${new Date().toISOString()}] Scoring job ${jobId} on Twist (${sequenceWithStop.length}bp with stop codon)`
+      `[${new Date().toISOString()}] Scoring job ${jobId} on Twist (${dnaSequence.length}bp, terminated)`
     );
 
     // Create a cloned gene construct into pTwist PIC9 vector
     const createResult = await createClonedConstruct(
       {
-        sequences: [sequenceWithStop],
+        sequences: [dnaSequence],
         name: constructName,
         vector_mes_uid: TWIST_VECTOR_MES_UID,
         insertion_point_mes_uid: TWIST_INSERTION_POINT_MES_UID,
@@ -565,9 +568,20 @@ async function processJob(jobId: string): Promise<void> {
     );
 
     if (result.success && result.dnaSequence) {
+      // Terminate the ORF here, once, so one sequence is scored, stored and
+      // delivered.
+      //
+      // `validateProteinSequence` strips the customer's own trailing `*` on
+      // the explicit promise that "the worker adds its own terminator"
+      // (lib/codon-optimization.ts). That terminator only ever existed on a
+      // local copy inside scoreTwist, so the sequence persisted below — the
+      // one the customer downloads — had no stop codon and read through into
+      // whatever followed it in the vector.
+      const deliveredSequence = terminateOrf(result.dnaSequence);
+
       // Score on Twist for synthesizability (non-fatal if Twist is unavailable)
       const { twistScore, twistDifficulty, twistErrors } = await scoreTwist(
-        result.dnaSequence,
+        deliveredSequence,
         jobId,
         job.proteinName
       );
@@ -577,7 +591,7 @@ async function processJob(jobId: string): Promise<void> {
         where: { id: jobId },
         data: {
           status: "COMPLETED",
-          dnaSequence: result.dnaSequence,
+          dnaSequence: deliveredSequence,
           twistScore,
           twistDifficulty,
           twistErrors,

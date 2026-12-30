@@ -11,6 +11,7 @@ import { rateLimitResponse, RATE_LIMITS } from "@/lib/rate-limit";
 import { BODY_LIMITS, readJsonBody } from "@/lib/request-body";
 import { californiaTaxRate, issueInvoiceForOrder } from "@/lib/invoicing";
 import { salesTaxCents } from "@/lib/sales-tax";
+import { isAddressOnAccount } from "@/lib/account-emails";
 import { notifyInvoiceRequested } from "@/lib/invoice-notification";
 import { sendOrderConfirmation } from "@/lib/order-notification";
 import { absoluteUrl } from "@/lib/site";
@@ -92,19 +93,6 @@ export async function POST(request: NextRequest) {
     // gate: this automates what the team already did by hand for whoever
     // asked, rather than introducing a credit check that never existed.
     //
-    // Optionally the invoice goes somewhere other than the ordering address
-    // (accounts payable). Validated here so a typo is caught at checkout
-    // rather than silently sending the bill into a void.
-    let invoiceEmail: string | null = null;
-    if (payByInvoice && billingContactEmail && billingContactEmail.trim()) {
-      if (!isValidEmail(billingContactEmail)) {
-        return NextResponse.json(
-          { error: "The billing email address is not valid." },
-          { status: 400 }
-        );
-      }
-      invoiceEmail = normalizeEmail(billingContactEmail);
-    }
 
     if (!items || !Array.isArray(items) || items.length === 0) {
       return NextResponse.json(
@@ -151,10 +139,11 @@ export async function POST(request: NextRequest) {
     //
     // Worth stating plainly, because it is the limit of this gate: mailbox
     // control is not identity and not creditworthiness. A disposable address
-    // passes it. What it stops is an invoice being sent to a third party's
-    // accounts-payable address, and it gives every terms order an account to
-    // chase. If first-order losses ever justify it, the next lever is a
-    // value cap on a new account's first invoice order, which belongs here.
+    // passes it, and it says NOTHING about where the invoice is sent — this
+    // comment used to claim it stopped third-party delivery and it never did;
+    // that is enforced separately, below. What it buys is an account to chase
+    // for every terms order. If first-order losses ever justify it, the next
+    // lever is a value cap on a new account's first invoice order, here.
     if (payByInvoice && !session?.user) {
       return NextResponse.json(
         {
@@ -164,6 +153,45 @@ export async function POST(request: NextRequest) {
         },
         { status: 401 }
       );
+    }
+
+    // ── Where the invoice is sent ─────────────────────────────────────
+    // Optionally the bill goes to accounts payable rather than to the person
+    // ordering. That address must be one the ACCOUNT has proved it controls,
+    // not merely one the buyer typed.
+    //
+    // It used to be taken on trust, format-checked only, and preferred over
+    // the signed-in address — so a buyer could place a real Net-30 order and
+    // have a finalized Stripe invoice emailed to anyone. The sign-in gate
+    // above does not stop that, despite what its comment used to claim:
+    // signing in proves control of the ORDERING mailbox and says nothing
+    // about the billing one.
+    //
+    // Verified means the account's own address, or an ACTIVE AuthorizedEmail —
+    // someone who accepted an invitation sent to that mailbox. Anything else
+    // is refused here rather than quietly ignored, because a customer who
+    // asked for the bill to go to purchasing needs to know it will not.
+    let invoiceEmail: string | null = null;
+    if (payByInvoice && billingContactEmail && billingContactEmail.trim()) {
+      if (!isValidEmail(billingContactEmail)) {
+        return NextResponse.json(
+          { error: "The billing email address is not valid." },
+          { status: 400 }
+        );
+      }
+      const candidate = normalizeEmail(billingContactEmail);
+      const owned = await isAddressOnAccount(session!.user!.id, candidate);
+      if (!owned) {
+        return NextResponse.json(
+          {
+            error:
+              "We can only send invoices to an address on your account. Add it under team access and accept the invitation, then order again — or leave this blank to have the invoice sent to you.",
+            code: "BILLING_EMAIL_NOT_ON_ACCOUNT",
+          },
+          { status: 403 }
+        );
+      }
+      invoiceEmail = candidate;
     }
 
     // ── Address ───────────────────────────────────────────────────────

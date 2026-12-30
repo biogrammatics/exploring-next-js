@@ -436,6 +436,125 @@ Three separate To-Do lists plus this roadmap disagree on the same items. `CODEX_
 
 **Status:** ❌ Open. Proposed ownership: root README becomes a short pointer; `company-site/README.md` owns setup, architecture and deployment; `.env.example` and `render.yaml` are the only env inventories; this file owns defects and the roadmap; `TODO.md` owns the feature backlog; `CODEX_ACTIONS.md` gets a "historical, superseded by AUDIT.md" banner rather than an update; `MIGRATION_PLAN.md` and `SECURITY_README.md` get the same banner or deletion.
 
+
+### December 29 review — Opus 5.6, full source read
+
+Five parallel reviewers over all 31k lines of non-generated source plus the
+worker, every finding re-checked in the files. Fifteen findings; the six below
+are the ones fixed on 2026-12-29. **This pass reached the codon pipeline and
+the optimizers, which the December 1 review could not** — its finder was
+terminated by a safety classifier on a `[bio]` hit while reading TypeScript
+string substitution, and C86 was found there.
+
+#### 🔴 C82 — A signed-in buyer could have a real Stripe invoice emailed to any address they typed
+
+`billingContactEmail` arrived in the checkout body, was format-checked only,
+and `resolveInvoiceEmail` preferred it over the verified session address. A
+Net-30 order with `billingContactEmail: ap@victim.edu` sent a finalized,
+DKIM-signed BioGrammatics invoice to a third party while the goods shipped to
+the buyer. Worse, the customer search then ran on that address, so an existing
+Stripe customer for the victim was found and its id written **permanently**
+onto the buyer's `User.stripeCustomerId`, cross-linking two unrelated parties.
+
+The sign-in gate added for H63 did not prevent this, despite a comment
+claiming it did: signing in proves control of the *ordering* mailbox and says
+nothing about the billing one. The same wrong assumption was in the comment
+above `resolveInvoiceEmail`.
+
+✅ Fixed 2026-12-29. `lib/account-emails.ts` defines the only two addresses an
+account has proved it controls — its own, and an ACTIVE `AuthorizedEmail`.
+Checkout refuses anything else with 403 `BILLING_EMAIL_NOT_ON_ACCOUNT` rather
+than ignoring it silently, because a customer who asked for the bill to go to
+purchasing needs to know it will not. Both misleading comments corrected.
+
+#### 🟠 H83 — `/api/account/profile` PUT let a colleague rewrite the owner's shipping address
+
+The route used `auth()` directly and checked only that someone was signed in,
+skipping both `requireUser()` and the team-login rejection its two siblings
+(`change-email`, `team`) perform. A colleague signed in through an owner's
+`AuthorizedEmail` could rewrite the owner's name, phone and address — and
+`checkout/page.tsx` pre-fills from that row, so the owner's next order would
+have shipped to the colleague.
+
+✅ Fixed 2026-12-29. GET still serves a team login deliberately — a colleague
+placing an order needs the address — and PUT returns 403.
+
+#### 🟠 H84 — The invoice delivery address was computed and then never applied
+
+When the Stripe customer was already known, only the address was patched; the
+resolved email was discarded. A repeat buyer entering `ap@uni.edu` had the
+bill sent silently to the `lab@uni.edu` their first order created, while the
+order row and the admin screen both said accounts payable.
+
+✅ Fixed 2026-12-29, necessarily together with C82: identity (who owes) is now
+resolved from the account's own address, delivery (where it goes) is applied
+explicitly to the customer record. Pinning identity without applying delivery
+would have silently disabled the accounts-payable feature instead.
+
+#### 🟠 H85 — A failed send left a collectible invoice the database could not name, and the retry billed twice
+
+`finalizeInvoice` and `sendInvoice` both ran before `stripeInvoiceId` was
+persisted. A send that threw on a request Stripe had processed left a
+finalized, collectible invoice with no row pointing at it; the order stayed
+INVOICE_REQUESTED, and the documented retry raised a **second** invoice
+because the duplicate guard could not see the first. The `count === 0` path
+voided; the throw path did not.
+
+✅ Fixed 2026-12-29. The id is written as soon as the draft exists, under a
+conditional write. An order that already carries an id is now resolved by
+asking Stripe: a `draft` is resumed (and its items are not re-added), anything
+`open` or later is refused as already billed. Retry works and cannot double-bill.
+
+#### 🟠 H86 — The delivered coding sequence had no stop codon
+
+`validateProteinSequence` strips the customer's trailing `*` on the explicit
+promise that "the worker adds its own terminator". The only `TAA` added was on
+a local copy passed to Twist for scoring; the persisted `dnaSequence` — the
+one the customer downloads — was unterminated and read through into vector
+sequence. The "buildable" verdict had also been computed on a different,
+3 bp longer sequence than the one delivered.
+
+✅ Fixed 2026-12-29. `terminateOrf` now lives in `lib/codon-optimization.ts`
+beside the promise that creates the obligation, is idempotent across all three
+stop codons, and is applied once so that one sequence is scored, stored and
+delivered.
+
+#### 🟠 H87 — A confirmed payment on a non-PENDING order vanished without trace
+
+`updateMany` matched zero rows, the handler returned null, and the event was
+ledgered and 200'd with no log and no `stripePaymentIntentId` stored — so the
+later `charge.refunded` and `charge.dispute.created` handlers, which match on
+that field, also found nothing. `ADMIN_ORDER_TRANSITIONS` permits
+PENDING→CANCELLED, so an admin cancelling a stale-looking order while the
+customer was on the Stripe page left a captured charge with no record anywhere
+in the application.
+
+✅ Fixed 2026-12-29. The case is logged with the payment-intent id, and the
+payment is recorded against the order regardless of its status — guarded on
+the field being empty so a replay overwrites nothing. `paidAt` is stamped
+because the money did arrive; that is a fact about the payment, not about
+whether the order is being fulfilled.
+
+#### Still open from this review
+
+Nine findings not yet fixed, in rough severity order: the lot edit page acts
+across vectors (no `lot.vectorId === id` check); `protein-analysis.ts` counts a
+FASTA header as residues and invents a glycosylation sequon; the construct
+preview in `path-to-protein-client.tsx:470` is a **second** FASTA path, so
+fixing `cleanSequence` alone will not fix it; the consent sweep has no `ready`
+guard and wipes analytics cookies on every page load; empty `category` loses
+the admin's whole vector edit; the user-agent cache clear drops legitimate rows
+during exactly the traffic it exists to survive; `/auth/signin` ignores
+`pendingInvite` and permanently blocks the invitation; the vector image upload
+deletes the old file before the new one exists; and `/api/traffic` allows
+172,800 rows a day from one IP against ~6,600 real requests, so "Visits from
+AI" is forgeable.
+
+Two landmines with no production caller yet: `fasta-parser.ts:225` silently
+strips characters and auto-prepends `M`, which the project conventions forbid,
+and `protein-analysis.ts:137` computes the all-cystines extinction bound at
+**double** the Gill & von Hippel value, with its own test enshrining the error.
+
 #### 🟢 L80 — Shared modules are written and then not adopted
 The pattern behind M74, H64 and much of L44.
 

@@ -16,6 +16,7 @@ vi.mock("@/lib/stripe", () => ({
 }));
 vi.mock("@/lib/auth", () => ({ auth: vi.fn() }));
 vi.mock("@/lib/shipstation", () => ({ getQuotedRates: vi.fn() }));
+vi.mock("@/lib/account-emails", () => ({ isAddressOnAccount: vi.fn() }));
 vi.mock("@/lib/invoicing", () => ({
   issueInvoiceForOrder: vi.fn(),
   californiaTaxRate: vi.fn(),
@@ -28,6 +29,7 @@ import { stripe } from "@/lib/stripe";
 import { auth } from "@/lib/auth";
 import { getQuotedRates } from "@/lib/shipstation";
 import { californiaTaxRate, issueInvoiceForOrder } from "@/lib/invoicing";
+import { isAddressOnAccount } from "@/lib/account-emails";
 import { CA_SALES_TAX_PERCENT } from "@/lib/sales-tax";
 import { notifyInvoiceRequested } from "@/lib/invoice-notification";
 import { userSession } from "@/test/session-fixtures";
@@ -119,6 +121,8 @@ beforeEach(() => {
   } as never);
   vi.mocked(notifyInvoiceRequested).mockResolvedValue({ notified: true } as never);
   vi.mocked(californiaTaxRate).mockResolvedValue("txr_test_ca" as never);
+  // Default: the address IS on the account. Tests that care override.
+  vi.mocked(isAddressOnAccount).mockResolvedValue(true as never);
   vi.mocked(prisma.order.update).mockResolvedValue({} as never);
   vi.mocked(stripe.checkout.sessions.create).mockResolvedValue({
     id: "cs_test_123",
@@ -704,13 +708,52 @@ describe("checkout: pay by invoice", () => {
     );
   });
 
-  it("records a separate accounts-payable address on the order", async () => {
+  it("records an accounts-payable address the account has verified", async () => {
+    vi.mocked(auth).mockResolvedValue(userSession as never);
+    vi.mocked(isAddressOnAccount).mockResolvedValue(true as never);
     await POST(
       makeRequest(invoiceBody({ billingContactEmail: " AP@Lab.EDU " }))
     );
     expect(lastOrderData()).toMatchObject({
       billingContactEmail: "ap@lab.edu",
     });
+  });
+
+  it("refuses to bill an address the account has not proved it controls", async () => {
+    // The whole of AUDIT F1: a signed-in buyer could nominate any address and
+    // a real finalized Stripe invoice was emailed there.
+    vi.mocked(auth).mockResolvedValue(userSession as never);
+    vi.mocked(isAddressOnAccount).mockResolvedValue(false as never);
+
+    const res = await POST(
+      makeRequest(invoiceBody({ billingContactEmail: "ap@victim.edu" }))
+    );
+
+    expect(res.status).toBe(403);
+    expect((await res.json()).code).toBe("BILLING_EMAIL_NOT_ON_ACCOUNT");
+  });
+
+  it("creates no order at all when the billing address is refused", async () => {
+    vi.mocked(auth).mockResolvedValue(userSession as never);
+    vi.mocked(isAddressOnAccount).mockResolvedValue(false as never);
+    await POST(makeRequest(invoiceBody({ billingContactEmail: "ap@victim.edu" })));
+    expect(prisma.order.create).not.toHaveBeenCalled();
+    expect(issueInvoiceForOrder).not.toHaveBeenCalled();
+  });
+
+  it("checks ownership against the account, not the typed address", async () => {
+    vi.mocked(auth).mockResolvedValue(userSession as never);
+    await POST(makeRequest(invoiceBody({ billingContactEmail: "AP@Lab.EDU" })));
+    expect(isAddressOnAccount).toHaveBeenCalledWith(
+      userSession.user.id,
+      "ap@lab.edu"
+    );
+  });
+
+  it("does not consult the account when no billing address is given", async () => {
+    vi.mocked(auth).mockResolvedValue(userSession as never);
+    await POST(makeRequest(invoiceBody()));
+    expect(isAddressOnAccount).not.toHaveBeenCalled();
   });
 
   it("stores no billing address when none is given", async () => {

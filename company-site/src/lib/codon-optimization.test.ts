@@ -1,9 +1,11 @@
 import { describe, it, expect } from "vitest";
 import {
-  validateProteinSequence,
-  validateExclusionPattern,
-  MAX_PROTEIN_LENGTH,
   MAX_EXCLUSION_PATTERN_LENGTH,
+  MAX_PROTEIN_LENGTH,
+  STOP_CODON,
+  terminateOrf,
+  validateExclusionPattern,
+  validateProteinSequence,
 } from "./codon-optimization";
 
 describe("validateProteinSequence", () => {
@@ -133,5 +135,43 @@ describe("validateExclusionPattern", () => {
       expect(validateExclusionPattern(bad).ok, bad).toBe(false);
     }
     expect(validateExclusionPattern(42).ok).toBe(false);
+  });
+});
+
+describe("terminateOrf", () => {
+  it("adds a terminator to a sequence that has none", () => {
+    // validateProteinSequence strips the customer's trailing `*` on the
+    // promise that this puts one back. It is the whole contract.
+    expect(terminateOrf("ATGGCT")).toBe("ATGGCTTAA");
+  });
+
+  it("keeps the frame: exactly three bases are added", () => {
+    const optimized = "ATG" + "GCT".repeat(40);
+    const delivered = terminateOrf(optimized);
+    expect(delivered.length).toBe(optimized.length + 3);
+    expect(delivered.length % 3).toBe(0);
+  });
+
+  it("never double-terminates, whichever stop is already there", () => {
+    for (const stop of ["TAA", "TAG", "TGA"]) {
+      const already = "ATGGCT" + stop;
+      expect(terminateOrf(already)).toBe(already);
+      expect(terminateOrf(already).length).toBe(already.length);
+    }
+  });
+
+  it("uses TAA, the strongest stop in Pichia", () => {
+    expect(terminateOrf("ATG").slice(-3)).toBe(STOP_CODON);
+    expect(STOP_CODON).toBe("TAA");
+  });
+
+  it("normalizes case rather than producing a mixed-case sequence", () => {
+    expect(terminateOrf("atggct")).toBe("ATGGCTTAA");
+  });
+
+  it("does not mistake a stop in the wrong frame for a terminator", () => {
+    // "GCTTAAG" ends in TAAG — the last three bases are AAG, not a stop.
+    const seq = "ATGGCTTAAG";
+    expect(terminateOrf(seq)).toBe(seq + "TAA");
   });
 });

@@ -295,13 +295,40 @@ export async function issueInvoiceForOrder(
       `Order ${order.orderNumber} is ${order.status}; only INVOICE_REQUESTED orders can be invoiced.`
     );
   }
+  // An invoice id already on the order means a previous attempt got at least
+  // as far as creating a draft. What happens next depends on how far it got.
+  //
+  // This used to be a flat refusal, which was wrong in both directions. The id
+  // was only written AFTER finalize and send, so a send that failed on a
+  // request Stripe had processed left a collectible invoice with no row
+  // pointing at it — and the documented retry, seeing no id, raised a SECOND
+  // invoice for the same order. Meanwhile an attempt that did record an id
+  // could never be retried at all.
+  let draft: Stripe.Invoice | null = null;
   if (order.stripeInvoiceId) {
-    throw new Error(
-      `Order ${order.orderNumber} already has invoice ${order.stripeInvoiceId}.`
-    );
+    const existing = await stripe.invoices.retrieve(order.stripeInvoiceId);
+    if (existing.status !== "draft") {
+      throw new Error(
+        `Order ${order.orderNumber} already has invoice ${order.stripeInvoiceId} (${existing.status}). It has already been billed.`
+      );
+    }
+    // Still a draft: nothing was ever sent, so finish this one rather than
+    // creating another.
+    draft = existing;
   }
 
-  const email = resolveInvoiceEmail(
+  // Two different addresses, deliberately kept apart.
+  //
+  // `identityEmail` is WHO OWES the money: always the account that ordered.
+  // `deliveryEmail` is WHERE THE BILL GOES: accounts payable when the account
+  // nominated one, which checkout has already verified the account controls.
+  //
+  // Conflating them was the bug. The fallback customer search ran on the
+  // buyer-supplied billing address, so an invoice naming an unrelated party's
+  // address found THEIR Stripe customer, and line ~354 then wrote that
+  // customer id permanently onto the ordering account.
+  const identityEmail = normalizeEmail(order.customerEmail);
+  const deliveryEmail = resolveInvoiceEmail(
     order.customerEmail,
     order.billingContactEmail,
     order.user?.billingContactEmail
@@ -319,29 +346,54 @@ export async function issueInvoiceForOrder(
   // each time and one person accumulated duplicate records.
   //
   // Three places to look, most authoritative first: this order, the account,
-  // then Stripe itself by email — the last of which is what a guest, who has
-  // no account row to remember anything, relies on.
+  // then Stripe itself by the account's own address. The last is only a
+  // first-time fallback now — terms require a signed-in account (H63), so
+  // there is always a User row to remember the id on.
   const name = order.billingName || order.shippingName || undefined;
   const address = orderAddress(order);
 
   let customerId = order.stripeCustomerId ?? order.user?.stripeCustomerId ?? null;
 
   if (!customerId) {
-    const existing = await stripe.customers.list({ email, limit: 1 });
+    // Searched by the ACCOUNT's address, never the billing one. A stored
+    // `stripeCustomerId` makes this a one-time fallback anyway.
+    const existing = await stripe.customers.list({
+      email: identityEmail,
+      limit: 1,
+    });
     customerId = existing.data[0]?.id ?? null;
   }
 
   if (customerId) {
-    // Backfill an address onto a customer that has none, so tax location
-    // resolves. Only when absent: an address already on the record may be a
-    // deliberate billing address that this order's shipping should not clobber.
     const current = await stripe.customers.retrieve(customerId);
-    if (!current.deleted && !current.address && address) {
-      await stripe.customers.update(customerId, { address, name });
+    if (!current.deleted) {
+      const patch: Stripe.CustomerUpdateParams = {};
+
+      // Backfill an address onto a customer that has none, so tax location
+      // resolves. Only when absent: an address already on the record may be a
+      // deliberate billing address this order's shipping should not clobber.
+      if (!current.address && address) {
+        patch.address = address;
+        patch.name = name;
+      }
+
+      // Stripe delivers an invoice to the customer's email, so a changed
+      // billing address has to be written here or it has no effect at all.
+      // It previously was not: `email` was resolved and then never used on
+      // this branch, so a repeat buyer who entered accounts payable had the
+      // bill go silently to whatever address their FIRST order created, while
+      // the order row and the admin screen both said otherwise.
+      if (normalizeEmail(current.email ?? "") !== deliveryEmail) {
+        patch.email = deliveryEmail;
+      }
+
+      if (Object.keys(patch).length > 0) {
+        await stripe.customers.update(customerId, patch);
+      }
     }
   } else {
     const customer = await stripe.customers.create({
-      email,
+      email: deliveryEmail,
       name,
       ...(address ? { address } : {}),
       metadata: { orderId: order.id, orderNumber: order.orderNumber },
@@ -349,8 +401,8 @@ export async function issueInvoiceForOrder(
     customerId = customer.id;
   }
 
-  // Remember it on the account so the next order skips the lookup entirely.
-  // A guest has no account, so their continuity rests on the email search.
+  // Remember it on the account so the next order skips the lookup entirely,
+  // and so identity stops depending on an email search at all.
   if (order.userId && order.user?.stripeCustomerId !== customerId) {
     await prisma.user.update({
       where: { id: order.userId },
@@ -362,7 +414,9 @@ export async function issueInvoiceForOrder(
   // otherwise sweeps every unattached invoice item for this customer onto the
   // next invoice, so two orders billed concurrently for one customer would
   // cross-contaminate.
-  const invoice = await stripe.invoices.create({
+  const invoice =
+    draft ??
+    (await stripe.invoices.create({
     customer: customerId,
     collection_method: "send_invoice",
     days_until_due: termsDays,
@@ -373,15 +427,34 @@ export async function issueInvoiceForOrder(
     custom_fields: poCustomFields(poNumber),
     description: `BioGrammatics order ${order.orderNumber}`,
     metadata: { orderId: order.id, orderNumber: order.orderNumber },
-  });
+    }));
   if (!invoice.id) throw new Error("Stripe returned an invoice with no id");
+
+  // Record the id BEFORE finalizing or sending. Everything after this point
+  // can fail on a request Stripe has already processed, and an invoice the
+  // database cannot name is one nobody can void, retry or reconcile.
+  // Conditional so a resumed draft and a concurrent attempt cannot fight.
+  if (!draft) {
+    await prisma.order.updateMany({
+      where: {
+        id: order.id,
+        status: "INVOICE_REQUESTED",
+        stripeInvoiceId: null,
+      },
+      data: { stripeInvoiceId: invoice.id, stripeCustomerId: customerId },
+    });
+  }
 
   // California sources tax to the seller, so the test is simply whether this
   // is a California sale — not which district the parcel is going to.
   const taxable = isCaliforniaSale(address);
   const taxRateId = taxable ? await californiaTaxRate(stripe) : null;
 
-  for (const line of buildInvoiceLines(order)) {
+  // A resumed draft may already carry its lines; adding them again would
+  // double the bill.
+  const alreadyItemised = (draft?.lines?.data?.length ?? 0) > 0;
+
+  for (const line of alreadyItemised ? [] : buildInvoiceLines(order)) {
     await stripe.invoiceItems.create({
       customer: customerId,
       invoice: invoice.id,

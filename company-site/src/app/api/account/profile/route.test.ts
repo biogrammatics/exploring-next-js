@@ -8,7 +8,7 @@ vi.mock("@/lib/db", () => ({
 import { GET, PUT } from "./route";
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/db";
-import { makeSession } from "@/test/session-fixtures";
+import { makeSession, teamLoginSession, userSession } from "@/test/session-fixtures";
 
 function putRequest(body: unknown) {
   return new Request("http://localhost/api/account/profile", {
@@ -65,5 +65,34 @@ describe("PUT /api/account/profile", () => {
     const res = await PUT(putRequest({ name: 12345 }));
     expect(res.status).toBe(400);
     expect(prisma.user.update).not.toHaveBeenCalled();
+  });
+});
+
+describe("profile route — team logins", () => {
+  it("lets a colleague READ the owner's profile", async () => {
+    // A team login placing an order legitimately needs the shipping address.
+    vi.mocked(auth).mockResolvedValue(teamLoginSession as never);
+    expect((await GET()).status).toBe(200);
+  });
+
+  it("refuses to let a colleague REWRITE the owner's profile", async () => {
+    // This route checked only that someone was signed in, so a colleague
+    // could re-point the owner's shipping address — and checkout pre-fills
+    // from this row, so the owner's next order would ship to them.
+    vi.mocked(auth).mockResolvedValue(teamLoginSession as never);
+    const res = await PUT(putRequest({ name: "Mallory", address1: "1 Elsewhere" }));
+    expect(res.status).toBe(403);
+  });
+
+  it("writes nothing when it refuses", async () => {
+    vi.mocked(auth).mockResolvedValue(teamLoginSession as never);
+    await PUT(putRequest({ address1: "1 Elsewhere" }));
+    expect(prisma.user.update).not.toHaveBeenCalled();
+  });
+
+  it("still lets the account owner update their own profile", async () => {
+    vi.mocked(auth).mockResolvedValue(userSession as never);
+    expect((await PUT(putRequest({ name: "Ada" }))).status).toBe(200);
+    expect(prisma.user.update).toHaveBeenCalled();
   });
 });

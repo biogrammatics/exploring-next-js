@@ -110,6 +110,33 @@ async function handlePaidSession(
     },
   });
 
+  if (count === 0) {
+    // A confirmed payment that matched no PENDING row. A replay is harmless
+    // and expected — the ledger already stops those reaching here twice — but
+    // this also fires when an order left PENDING while the customer was on
+    // the Stripe page, and ADMIN_ORDER_TRANSITIONS permits PENDING→CANCELLED.
+    // That is a captured charge against an order nobody is fulfilling, and it
+    // used to pass in total silence: no log, and no payment-intent id stored,
+    // so the refund and dispute handlers — which match on that field — would
+    // later find nothing either, leaving the money with no record anywhere.
+    console.error(
+      `[webhook] paid session for order ${orderId} matched no PENDING order. ` +
+        `Charge ${paymentIntentId ?? "(no payment_intent)"} is captured and may need refunding.`
+    );
+
+    // Record the payment against the order regardless of its status, so a
+    // later refund or dispute can still find it. Guarded on the field being
+    // empty so a genuine replay overwrites nothing, and `paidAt` is stamped
+    // because the money did arrive — that is a fact about the payment, not
+    // about whether the order is being fulfilled.
+    if (paymentIntentId) {
+      await tx.order.updateMany({
+        where: { id: orderId, stripePaymentIntentId: null },
+        data: { stripePaymentIntentId: paymentIntentId, paidAt: new Date() },
+      });
+    }
+  }
+
   // Only a real PENDING -> PAID transition earns a confirmation. A replayed
   // or out-of-order event updates nothing and must not send a second one.
   return count === 1 ? orderId : null;
