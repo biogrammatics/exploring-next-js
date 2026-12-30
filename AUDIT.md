@@ -555,6 +555,181 @@ strips characters and auto-prepends `M`, which the project conventions forbid,
 and `protein-analysis.ts:137` computes the all-cystines extinction bound at
 **double** the Gill & von Hippel value, with its own test enshrining the error.
 
+### December 29 review — admin surface, Opus 5.6
+
+A second pass targeted at `src/app/admin` alone, after the full-source read
+gave every reviewer only shallow coverage of it. Twenty findings. Three were
+already recorded (**M75**, **M77**, and the lot/category pair already noted as
+open above); the nineteen below are new.
+
+The admin surface is where money is reported and corrected, and most of these
+are about it telling an admin something untrue.
+
+#### 🟠 H88 — An invoice stranded mid-send cannot be retried from the admin page
+
+`invoice-panel.tsx:95` returns the finished "Invoice" record whenever
+`stripeInvoiceId` is set, before testing status. **This is a regression
+introduced by the H85 fix on 2026-12-29 and shipped the same day.** H85 made
+`issueInvoiceForOrder` persist the id as soon as the draft exists so a stranded
+invoice could be named and resumed — but the panel still reads any id as "sent".
+So an order whose itemisation or finalize failed sits at INVOICE_REQUESTED
+showing "Sent —", "Due —" and "moves to Paid on its own", with no button. The
+server can resume the draft; nothing in the UI can ask it to, and the order's
+only remaining transition is CANCELLED. Before H85 the id was absent in this
+case and the retry form appeared correctly.
+
+**Fix:** branch on `status === "INVOICE_REQUESTED"` first and show the retry
+form — noting that a draft already exists — even when `stripeInvoiceId` is set.
+
+#### 🟠 H89 — "Total Revenue" counts money that has not arrived and money that never will
+
+`admin/page.tsx:28` sums `PURCHASED_ORDER_STATUSES`, which deliberately
+includes unpaid INVOICED orders because it is an *entitlement* list, and
+ignores both `paidAt` and `writtenOffAt`. A $10,000 invoice marked
+uncollectible leaves the order SHIPPED, so the dashboard counts it as revenue
+indefinitely. **Fix:** sum on `paidAt` once older card orders are backfilled
+(see M95), and show outstanding invoices separately.
+
+#### 🟠 H90 — Marking a strain "Out of Stock" does not stop anyone buying it
+
+`strains/[id]/edit/page.tsx:230` writes `availability`, which only the public
+pages display. Checkout uses `isStrainPurchasable`, which reads `isPublic`, the
+product status and the price. The strain page shows "Out of Stock" while
+checkout takes the money for something that cannot ship. `strains/new:177`
+offers the same option. **Fix:** make `isStrainPurchasable` reject it, or say
+plainly in the form that Status is what stops sales.
+
+#### 🟠 H91 — Deleting a file, lot or vector leaves the object in S3, while the page says it is deleted
+
+`vectors/[id]/edit/page.tsx:159` and `:147`, and the lot page's `deleteFile`
+and `deleteLot`, delete only database rows. `deleteFromS3` exists and is called
+by the image route alone. The page tells the admin that associated files are
+deleted and that this cannot be undone. A customer's confidential sequence
+uploaded to the wrong vector and then "deleted" stays in the bucket with its
+key recorded nowhere, and any download URL issued in the last hour still works.
+**Fix:** collect `s3Key` values before deleting rows, delete the objects, log
+failures.
+
+#### 🟠 H92 — The invoice retry form can bill an order whose shipping was never priced
+
+`invoice-panel.tsx:183` keeps "Send invoice now" enabled for an
+INVOICE_REQUESTED order carrying `PENDING_QUOTE`, and `buildInvoiceLines` adds
+a shipping line only when `shippingCost > 0`. The customer is billed for goods
+only and carriage has to be chased or absorbed. This defeats the H52 hold from
+the far side: H52 stops such an order *shipping*, nothing stops it being
+*billed*. **Fix:** pass the shipping-pending flag to the panel, block sending,
+and enforce it in the invoice route too — the route is the authority.
+
+#### 🟡 M93 — A stray selection cancels an order outright, with no confirmation
+
+`order-status-form.tsx:83` PATCHes on `onChange`. CANCELLED is terminal, so an
+admin aiming for "Shipped" who hits "Cancelled" gets "No further changes
+allowed" and no way back. The money half of this is **M75** (the invoice is not
+voided, so the customer can still pay weeks later). **Fix:** require an explicit
+confirm for CANCELLED that states what happens to the invoice or charge.
+
+#### 🟡 M94 — Saving a vector with no category throws away the whole form
+
+`vectors/new/page.tsx:24` and `vectors/[id]/edit/page.tsx:90` cast the empty
+`"Select category"` value to the enum and hand it to Prisma, which rejects it.
+Editing any vector whose category is null fails the same way, even for a price
+change. **Fix:** `(formData.get("category") as string) || null`, as the
+neighbouring optional fields already do. (Noted as open in the source review;
+given an ID here.)
+
+#### 🟡 M95 — Card orders paid before `paidAt` existed read as "Awaiting payment"
+
+`orders/[id]/page.tsx:53` treats `paidAt === null` as unpaid for most statuses,
+but the column arrived on 2026-12-01 with no backfill. A PAID order from
+October shows an amber "Awaiting payment" badge beside its green "Paid" status.
+**Fix:** backfill `paidAt` for historical card orders, or limit the badge to
+orders carrying a `stripeInvoiceId`.
+
+#### 🟡 M96 — "This lot will be automatically assigned to new orders" is not true
+
+`vectors/[id]/lots/new/page.tsx:142` promises it; the action only sets
+`Vector.currentShippingLotId`, and nothing in `src` or `worker` reads that when
+creating an order or writes `VectorOrderItem.shippedLotId`. Customers never see
+the QC documentation for the lot they received, and there is no record of which
+lot shipped. **Fix:** stamp `shippedLotId` at checkout or despatch, or remove
+the claim until that exists.
+
+#### 🟡 M97 — Two admins editing one quote silently erase each other
+
+`quotes/[id]/quote-admin-form.tsx:70` sends the whole notes field but only
+sends `expectedStatus` when the status changes, so the API updates by id alone.
+The later save wins with no warning. **Fix:** send the notes (or `updatedAt`)
+the screen was showing and return 409 on mismatch — the same conditional-write
+shape the order routes already use.
+
+#### 🟡 M98 — The admin order totals do not add up on taxed orders
+
+`orders/[id]/page.tsx:284` lists Subtotal, Shipping and Total while
+`order.total` includes `taxAmount`. An admin cannot tell from this screen
+whether tax was collected or how much. **Fix:** add a "Sales tax" row when
+`taxAmount > 0`, as the customer's confirmation email already does.
+
+#### 🟡 M99 — A customer's "Total Spent" drops when their paid order moves to Processing
+
+`users/[id]/page.tsx:78` hard-codes PAID, SHIPPED and DELIVERED, omitting
+PROCESSING, and keeps a local `statusColors` map missing the newer statuses.
+**Fix:** use `src/lib/order-status.ts` for the list, labels and colours — this
+is exactly the drift that shared module exists to prevent (**L80**) — and decide
+explicitly how unpaid invoiced orders count.
+
+#### 🟡 M100 — The lot edit page will edit one vector's lot under another vector
+
+`vectors/[id]/lots/[lotId]/edit/page.tsx:42` loads vector and lot separately
+and never checks `lot.vectorId === id`; the update and delete actions share the
+gap. The sibling lot-files API route does check it. **Fix:** look the lot up
+with `{ id: lotId, vectorId: id }`, `notFound()` otherwise, same condition in
+every action. (Noted as open in the source review; given an ID here.)
+
+#### 🟡 M101 — Uploads over 10 MB fail with "Failed to upload file" and no reason
+
+`src/proxy.ts` matches the upload API routes, so Next 16 buffers the body and
+cuts it at the default 10 MB `proxyClientMaxBodySize`; `request.formData()`
+then parses a truncated body. Affects
+`lots/[lotId]/files/new/upload-lot-file-form.tsx:25` and
+`vectors/[id]/files/new/upload-vector-file-form.tsx:24`. A 25 MB sequencing
+zip — a format the form lists as supported — fails every time. **Fix:** exclude
+the upload routes from the proxy matcher or raise the limit, and check size in
+the form with a real message.
+
+#### 🟡 M102 — A new vector image goes live only halfway
+
+`vectors/[id]/edit/page.tsx:104`: the upload route replaces the full-size image
+immediately but never stores the thumbnail, which sits in a hidden field only
+the "Save Changes" action writes. An admin who uploads a corrected map and
+leaves sees the new map on the detail page and the old one in the catalogue and
+cart. **Fix:** send and save the thumbnail in the same request as the image.
+
+#### 🟡 M103 — The suggested lot number collides after any lot is deleted
+
+`vectors/[id]/lots/new/page.tsx:58` suggests count + 1, `[vectorId, lotNumber]`
+is unique, and the action does not catch the duplicate. Submitting the
+prefilled value throws and loses the dates and notes entered. **Fix:** derive
+from the highest existing number and return a readable message on collision.
+
+#### 🟢 L104 — Every vector and strain name in an order links to a 404
+
+`orders/[id]/page.tsx:22` builds `/admin/vectors/{id}` and
+`/admin/strains/{id}`; only the `/edit` routes exist. **Fix:** append `/edit`.
+
+#### 🟢 L105 — The Twilio test page crashes on any validation error
+
+`twilio-test/twilio-test-client.tsx:244` renders `details` directly, but for
+validation failures the API returns an array of `{field, message}`, which React
+refuses to render. Typing `555.123.4567` replaces the page with an error
+screen. **Fix:** format an array `details` as text, and add `maxLength={1600}`.
+
+#### 🟢 L106 — The strain "Manage Lots" sidebar link is a 404
+
+`components/admin/admin-sidebar.tsx:72` points at `/admin/strains/{id}/lots`;
+`admin/strains/[id]` contains only `edit`. **Fix:** remove the link until strain
+lot pages exist, or build them as the vector ones are.
+
+
 #### 🟢 L80 — Shared modules are written and then not adopted
 The pattern behind M74, H64 and much of L44.
 
